@@ -2118,6 +2118,14 @@ def crawl_top_items_api_result(
         LOGGER.info("페이지 로드 시작(API): %s", page_number)
         page_result = fetch_bbs_list_result(page_number, page_size, config_fk=config_fk)
         if not page_result.ok:
+            LOGGER.info(
+                "목록 API 실패: 출처=%s, 페이지=%s, 유형=%s, 오류=%s, HTTP=%s",
+                config_fk,
+                page_number,
+                page_result.category.value,
+                page_result.error or "list_fetch_failed",
+                page_result.status_code,
+            )
             terminal_error = page_result.error or "list_fetch_failed"
             terminal_category = page_result.category
             termination_reason = "page_error"
@@ -3976,6 +3984,26 @@ def fetch_fallback_http_page(
             or (not entries and explicit_empty)
         )
     )
+    if not contract_verified:
+        LOGGER.info(
+            "폴백 목록 HTML 계약 불일치: 출처=%s, 페이지=%s, HTTP=%s, "
+            "주소 일치=%s, 목록 영역=%s, 오류 표시=%s, 항목=%s, 원시 행=%s, "
+            "빈 목록 표시=%s, 응답 크기=%s",
+            source.config_fk,
+            requested_page,
+            result.status_code,
+            fallback_list_url_matches(
+                result.final_url or url,
+                source,
+                requested_page,
+            ),
+            fallback_html_has_list_container(html_text),
+            fallback_html_has_error(html_text),
+            len(entries),
+            raw_count,
+            explicit_empty,
+            len(result.body),
+        )
     return FallbackPageResult(
         ok=contract_verified,
         requested_page=requested_page,
