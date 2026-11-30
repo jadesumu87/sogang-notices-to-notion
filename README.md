@@ -211,7 +211,7 @@ python scripts/migrate_existing_pages.py \
 | `BBS_CONFIG_FKS` | 선택 | `141,2` | 수집할 게시판 ID 목록 |
 | `BBS_CONFIG_CLASSIFY` | 선택 | 기본 매핑 | 게시판 ID별 분류명 |
 | `BBS_CONFIG_LIST_URLS` | 선택 | 기본 URL | 게시판 ID별 목록 URL |
-| `BBS_PAGE_SIZE` | 선택 | `500` | API 페이지당 항목 수 |
+| `BBS_PAGE_SIZE` | 선택 | `100` | API 페이지당 항목 수(서버 최대 100) |
 | `INCLUDE_NON_TOP` | 선택 | `1` | 비TOP 공지 포함 여부 |
 | `NON_TOP_MAX_PAGES` | 선택 | `0` | 비TOP 탐색 추가 제한. `0`이면 전체 안전 상한인 100페이지만 적용 |
 | `INCREMENTAL_CRAWL` | 선택 | `1` | 실행 상태를 이용한 증분 수집 |

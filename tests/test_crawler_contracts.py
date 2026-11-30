@@ -172,12 +172,13 @@ class CrawlerContractTests(unittest.TestCase):
 
     def test_api_page_size_defaults_and_caps_match_verified_server_limit(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(crawler.get_bbs_page_size(), 500)
+            self.assertEqual(crawler.get_bbs_page_size(), 100)
         cases = (
-            ("invalid", 500),
+            ("invalid", 100),
             ("0", 1),
-            ("200", 200),
-            ("999", 500),
+            ("50", 50),
+            ("200", 100),
+            ("999", 100),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):

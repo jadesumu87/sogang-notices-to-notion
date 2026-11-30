@@ -1847,12 +1847,13 @@ def get_hard_page_limit() -> int:
 
 
 def get_bbs_page_size() -> int:
-    raw = os.environ.get("BBS_PAGE_SIZE", "500").strip()
+    # 서강대 목록 API는 2026-11-30부터 pageSize를 최대 100으로 잘라 돌려준다.
+    raw = os.environ.get("BBS_PAGE_SIZE", "100").strip()
     try:
         value = int(raw)
     except ValueError:
-        return 500
-    return min(500, max(1, value))
+        return 100
+    return min(100, max(1, value))
 
 
 def get_api_request_budget() -> int:
