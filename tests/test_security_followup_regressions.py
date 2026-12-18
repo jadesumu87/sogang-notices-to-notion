@@ -264,7 +264,7 @@ class SecurityFollowupRegressionTests(unittest.TestCase):
         with patch.object(
             crawler,
             "fetch_site_result",
-            side_effect=lambda *_args: make_json_fetch_result(
+            side_effect=lambda *_args, **_kwargs: make_json_fetch_result(
                 deeply_nested
             ),
         ):
@@ -419,6 +419,7 @@ class SecurityFollowupRegressionTests(unittest.TestCase):
                 1.0,
             )
         self.assertIs(connected, PlannedSocket.instances[1])
+        assert PlannedSocket.instances[1].timeout is not None
         self.assertAlmostEqual(PlannedSocket.instances[1].timeout, 0.9)
 
         clock = FakeClock()
@@ -443,6 +444,7 @@ class SecurityFollowupRegressionTests(unittest.TestCase):
                     443,
                     5.0,
                 )
+        assert PlannedSocket.instances[0].timeout is not None
         self.assertAlmostEqual(PlannedSocket.instances[0].timeout, 0.4)
 
     def test_csf_2d3a31ef45f9b76873543558_subresources_are_bounded(

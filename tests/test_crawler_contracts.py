@@ -509,23 +509,26 @@ class CrawlerContractTests(unittest.TestCase):
         self.assertEqual(result.entries, [])
         self.assertEqual(len(opener.calls), 1)
 
-    def test_fetch_list_classifies_404_as_upstream_failure(self):
-        headers = Message()
-        error = urllib.error.HTTPError(
-            "https://www.sogang.ac.kr/api/test",
-            404,
-            "Not Found",
-            headers,
-            None,
-        )
-        result, opener = self.fetch_list_with_transport([error])
-        error.close()
+    def test_fetch_list_classifies_persistent_404_as_upstream_failure(self):
+        attempts = crawler.SITE_FETCH_MAX_RETRIES + 1
+        errors = [
+            urllib.error.HTTPError(
+                "https://www.sogang.ac.kr/api/test",
+                404,
+                "Not Found",
+                Message(),
+                None,
+            )
+            for _ in range(attempts)
+        ]
+        with patch.object(crawler, "sleep_with_run_control"):
+            result, opener = self.fetch_list_with_transport(errors)
 
         self.assertFalse(result.ok)
         self.assertEqual(result.status_code, 404)
         self.assertEqual(result.category, FailureCategory.SOURCE_UPSTREAM)
         self.assertEqual(result.error, "HTTP 404")
-        self.assertEqual(len(opener.calls), 1)
+        self.assertEqual(len(opener.calls), attempts)
 
     def test_fetch_list_rejects_200_nginx_error_html(self):
         response = FakeResponse(

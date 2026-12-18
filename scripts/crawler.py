@@ -109,6 +109,14 @@ JsonObjectList = list[JsonObject]
 ATTACHMENTS_STATUS_KNOWN: str = _ATTACHMENTS_STATUS_KNOWN
 ATTACHMENTS_STATUS_UNKNOWN: str = _ATTACHMENTS_STATUS_UNKNOWN
 SITE_FETCH_MAX_RETRIES = 3
+# 목록을 읽는 사이 학교가 공지를 고치거나 서버가 잠깐 흔들리면 처음부터 다시 읽는다.
+API_CRAWL_RETRY_DELAYS_SECONDS = (10.0, 30.0)
+API_CRAWL_RETRYABLE_TERMINATIONS = frozenset(
+    {"page_error", "detail_error", "snapshot_changed"}
+)
+API_CRAWL_COMPLETED_TERMINATIONS = frozenset(
+    {"natural_end", "non_top_boundary", "incremental_checkpoint"}
+)
 SITE_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
 MAX_JSON_INTEGER_DIGITS = 19
 MAX_JSON_INTEGER_VALUE = 9223372036854775807
@@ -817,7 +825,12 @@ def read_site_response_bytes(response: Any, max_bytes: int) -> bytes:
     return data
 
 
-def fetch_site_result(url: str, label: str) -> SiteFetchResult:
+def fetch_site_result(
+    url: str,
+    label: str,
+    *,
+    retry_not_found: bool = False,
+) -> SiteFetchResult:
     max_bytes = get_site_response_max_bytes()
     if not is_safe_external_download_target(url):
         return SiteFetchResult(
@@ -913,7 +926,10 @@ def fetch_site_result(url: str, label: str) -> SiteFetchResult:
                     attempts=attempt + 1,
                     retry_after_seconds=retry_after_seconds,
                 )
-            if is_retryable_site_status(exc.code) and attempt < SITE_FETCH_MAX_RETRIES:
+            retryable = is_retryable_site_status(exc.code) or (
+                retry_not_found and exc.code == 404
+            )
+            if retryable and attempt < SITE_FETCH_MAX_RETRIES:
                 sleep_s = get_site_retry_sleep_seconds(
                     attempt,
                     retry_after=exc.headers.get("Retry-After"),
@@ -1047,7 +1063,8 @@ def validate_json_structure(text: str) -> Optional[str]:
 
 
 def fetch_site_json_result(url: str) -> tuple[SiteFetchResult, Optional[dict[str, Any]]]:
-    result = fetch_site_result(url, "API 요청")
+    # 서강대 API는 있는 공지와 목록에도 가끔 404를 주므로 잠시 뒤 다시 확인한다.
+    result = fetch_site_result(url, "API 요청", retry_not_found=True)
     if not result.ok or result.body is None:
         return result, None
     if "application/json" not in result.content_type.lower():
@@ -1977,6 +1994,22 @@ def api_list_page_signature(page: ListPageResult) -> str:
     ).hexdigest()
 
 
+def smaller_server_page_size(
+    page_result: ListPageResult,
+    requested_page_size: int,
+) -> Optional[int]:
+    """서버가 요청보다 작게 자른 페이지 크기를 돌려주고, 아니면 None을 돌려준다."""
+    server_page_size = page_result.page_size
+    if (
+        page_result.ok
+        or not page_result.error.startswith("page_size_mismatch:")
+        or server_page_size is None
+        or not 0 < server_page_size < requested_page_size
+    ):
+        return None
+    return server_page_size
+
+
 def crawl_top_items_api_result(
     source: SourceSpec,
     include_non_top: bool,
@@ -2059,6 +2092,7 @@ def crawl_top_items_api_result(
     ))
     classification = source.classification
     page_size = get_bbs_page_size()
+    page_size_adjusted = False
     hard_page_limit = get_hard_page_limit()
     request_count = 0
     started_at = time.monotonic()
@@ -2118,6 +2152,21 @@ def crawl_top_items_api_result(
             break
         LOGGER.info("페이지 로드 시작(API): %s", page_number)
         page_result = fetch_bbs_list_result(page_number, page_size, config_fk=config_fk)
+        server_page_size = smaller_server_page_size(page_result, page_size)
+        if (
+            server_page_size is not None
+            and page_number == 1
+            and not page_size_adjusted
+        ):
+            LOGGER.info(
+                "목록 API 페이지 크기 조정: 출처=%s, 요청=%s, 서버=%s",
+                config_fk,
+                page_size,
+                server_page_size,
+            )
+            page_size = server_page_size
+            page_size_adjusted = True
+            continue
         if not page_result.ok:
             LOGGER.info(
                 "목록 API 실패: 출처=%s, 페이지=%s, 유형=%s, 오류=%s, HTTP=%s",
@@ -2948,6 +2997,69 @@ def build_result_from_fallback_items(
     )
 
 
+def api_crawl_is_retryable(result: SourceCrawlResult) -> bool:
+    if result.category == FailureCategory.SECURITY_POLICY:
+        return False
+    return (
+        result.termination_reason in API_CRAWL_RETRYABLE_TERMINATIONS
+        or (
+            result.detail_failures > 0
+            and result.termination_reason in API_CRAWL_COMPLETED_TERMINATIONS
+        )
+    )
+
+
+def crawl_api_with_retries(
+    source: SourceSpec,
+    crawl_once: Callable[[], SourceCrawlResult],
+) -> SourceCrawlResult:
+    """API 수집이 일시적인 까닭으로 어긋나면 처음부터 다시 읽는다.
+
+    앞 시도에서 읽은 내용은 섞지 않고 버린다. 남은 수집 시간이 앞 시도에 걸린
+    시간보다 짧으면 다시 읽지 않는다.
+    """
+    attempts = len(API_CRAWL_RETRY_DELAYS_SECONDS) + 1
+    for attempt in range(1, attempts + 1):
+        started_at = time.monotonic()
+        result = crawl_once()
+        if result.write_safe:
+            return result
+        elapsed = time.monotonic() - started_at
+        LOGGER.info(
+            "API 수집 불완전: 출처=%s, 시도=%s/%s, 유형=%s, 오류=%s, "
+            "종료 사유=%s, 읽은 페이지=%s, 상세 실패=%s",
+            source.config_fk,
+            attempt,
+            attempts,
+            result.category.value,
+            result.error or "-",
+            result.termination_reason or "-",
+            result.pages_scanned,
+            result.detail_failures,
+        )
+        if attempt == attempts or not api_crawl_is_retryable(result):
+            return result
+        delay = API_CRAWL_RETRY_DELAYS_SECONDS[attempt - 1]
+        request_budget = CURRENT_SOURCE_REQUEST_BUDGET.get()
+        if (
+            request_budget is not None
+            and request_budget.remaining_seconds() <= delay + elapsed
+        ):
+            LOGGER.info(
+                "API 다시 읽기 생략: 출처=%s, 남은 수집 시간이 부족합니다",
+                source.config_fk,
+            )
+            return result
+        LOGGER.info(
+            "API 다시 읽기: 출처=%s, 대기=%.0f초",
+            source.config_fk,
+            delay,
+        )
+        if not sleep_with_source_request_budget(delay):
+            return result
+    raise AssertionError("도달할 수 없는 API 수집 재시도 상태입니다")
+
+
 class SogangSourceAdapter:
     def crawl(
         self,
@@ -3018,16 +3130,19 @@ class SogangSourceAdapter:
     ) -> SourceCrawlResult:
         include_non_top = should_include_non_top()
         non_top_max_pages = get_non_top_max_pages()
-        api_result = crawl_top_items_api_result(
+        api_result = crawl_api_with_retries(
             source,
-            include_non_top,
-            non_top_max_pages,
-            known_ids=known_ids,
-            incremental=incremental,
-            reconcile_mode=reconcile_mode,
-            refresh_known_ids=refresh_known_ids,
-            targeted_refresh_ids=targeted_refresh_ids,
-            source_state=source_state,
+            lambda: crawl_top_items_api_result(
+                source,
+                include_non_top,
+                non_top_max_pages,
+                known_ids=known_ids,
+                incremental=incremental,
+                reconcile_mode=reconcile_mode,
+                refresh_known_ids=refresh_known_ids,
+                targeted_refresh_ids=targeted_refresh_ids,
+                source_state=source_state,
+            ),
         )
         if api_result.write_safe:
             return api_result
