@@ -3,7 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -873,6 +873,72 @@ class RunStateTests(unittest.TestCase):
         self.assertFalse(second["should_signal_failure"])
         self.assertEqual(second["count"], 2)
         self.assertEqual(first["first_seen_at"], second["first_seen_at"])
+
+    def test_failure_alert_follows_outage_duration(self):
+        now = datetime.now(timezone.utc)
+
+        def ago(hours):
+            return None if hours is None else (
+                now - timedelta(hours=hours)
+            ).isoformat()
+
+        # (마지막 성공, 첫 실패, 마지막 알림) 몇 시간 전인지와 이번에 알릴지
+        cases = (
+            ("정상 직후 첫 실패", 1, None, None, False),
+            ("긴 예약 공백 뒤 첫 실패", 9, None, None, False),
+            ("유예 안에서 이어짐", 4, 2, None, False),
+            ("유예가 지나도 이어짐", 5, 4, None, True),
+            ("이미 알린 장애", 10, 9, 5, False),
+            ("알린 지 하루가 지남", 30, 29, 25, True),
+            ("성공 기록 없음", None, None, None, True),
+            ("상태 저장이 멈춰 성공이 오래됨", 25, None, None, True),
+            ("성공이 오래됐지만 이미 알림", 40, 39, 3, False),
+        )
+        for name, success, first_failure, signaled, expected in cases:
+            with self.subTest(name=name):
+                state = run_state.default_run_state()
+                state["last_success_at"] = ago(success)
+                if first_failure is not None:
+                    incident = {
+                        "fingerprint": "a" * 64,
+                        "first_seen_at": ago(first_failure),
+                        "count": 1,
+                        "occurrence_id": "b" * 32,
+                    }
+                    if signaled is not None:
+                        incident["failure_signaled_at"] = ago(signaled)
+                    state["active_incidents"]["a" * 64] = incident
+                with patch.dict(
+                    os.environ,
+                    {
+                        "FAILURE_ALERT_GRACE_SECONDS": "10800",
+                        "FAILURE_REPEAT_SECONDS": "86400",
+                    },
+                ):
+                    # 원인이 달라도 정상 실행 전까지는 같은 장애로 본다.
+                    result = run_state.build_incident(
+                        state,
+                        FailureCategory.NOTION,
+                        "새로운 원인",
+                        "다른 실패",
+                    )
+                self.assertEqual(result["should_signal_failure"], expected)
+
+    def test_recovery_restarts_failure_alert_grace(self):
+        now = datetime.now(timezone.utc)
+        state = run_state.default_run_state()
+        state["last_success_at"] = (now - timedelta(hours=6)).isoformat()
+        incident = run_state.build_incident(
+            state, FailureCategory.NETWORK, "실패", "장애"
+        )
+        self.assertTrue(run_state.mark_failure_signaled(state, incident))
+        run_state.clear_active_incidents(state)
+        state["last_success_at"] = now.isoformat()
+        repeated = run_state.build_incident(
+            state, FailureCategory.NETWORK, "실패", "장애"
+        )
+        self.assertFalse(repeated["should_signal_failure"])
+        self.assertEqual(repeated["count"], 1)
 
     def test_source_block_grows_only_while_it_repeats(self):
         state = run_state.default_run_state()

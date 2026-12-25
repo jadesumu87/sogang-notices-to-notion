@@ -719,20 +719,12 @@ class CrawlerRegressionTests(unittest.TestCase):
         self.assertFalse(deduplicated)
         self.assertTrue(rerun["should_signal_failure"])
 
-    def test_scheduled_duplicate_failure_still_raises_from_main(self):
-        state = default_run_state()
+    def run_failing_main(self, state, *, event="schedule", report=None):
         error = RuntimeError("scheduled failure sentinel")
-        first = build_incident(
-            state,
-            FailureCategory.INTERNAL,
-            "서강대 공지 동기화 실패",
-            str(error),
-            exception=error,
-        )
-        self.assertTrue(run_state.mark_failure_signaled(state, first))
         temp_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temp_directory.cleanup)
         temp_dir = Path(temp_directory.name)
+        raised = None
 
         with (
             patch.dict(
@@ -741,9 +733,10 @@ class CrawlerRegressionTests(unittest.TestCase):
                     "NOTION_TOKEN": "token",
                     "NOTION_DB_ID": "database",
                     "GITHUB_ACTIONS": "true",
-                    "GITHUB_EVENT_NAME": "schedule",
+                    "GITHUB_EVENT_NAME": event,
                     "GITHUB_RUN_ATTEMPT": "1",
-                    "FAILURE_REPEAT_SECONDS": "21600",
+                    "FAILURE_ALERT_GRACE_SECONDS": "10800",
+                    "FAILURE_REPEAT_SECONDS": "86400",
                 },
             ),
             patch.multiple(
@@ -773,14 +766,17 @@ class CrawlerRegressionTests(unittest.TestCase):
                 refresh_destination_pending_notice_state=Mock(
                     return_value=0
                 ),
-                collect_report=Mock(side_effect=error),
-            ),
-            self.assertRaisesRegex(
-                RuntimeError,
-                "scheduled failure sentinel",
+                collect_report=(
+                    Mock(side_effect=error)
+                    if report is None
+                    else Mock(return_value=report)
+                ),
             ),
         ):
-            crawler_main.main()
+            try:
+                crawler_main.main()
+            except RuntimeError as exc:
+                raised = exc
 
         incident = json.loads(
             (temp_dir / "incident.json").read_text(encoding="utf-8")
@@ -788,8 +784,70 @@ class CrawlerRegressionTests(unittest.TestCase):
         recorded_state = json.loads(
             (temp_dir / "run-state.json").read_text(encoding="utf-8")
         )
-        self.assertFalse(incident["should_signal_failure"])
-        self.assertEqual(recorded_state["runs"][-1]["status"], "failed")
+        return raised, incident, recorded_state
+
+    def test_scheduled_failure_ends_normally_while_alert_is_held(self):
+        unsafe_report = CrawlReport(
+            sources=[
+                SourceCrawlResult(
+                    source=SOURCE,
+                    status=SourceStatus.FAILED,
+                    method="api",
+                    category=FailureCategory.NETWORK,
+                    error="dns_error",
+                )
+            ]
+        )
+        for report, recorded_status in (
+            (None, "failed"),
+            (unsafe_report, "partial_failed"),
+        ):
+            with self.subTest(recorded_status=recorded_status):
+                state = default_run_state()
+                state["last_success_at"] = datetime.now(
+                    timezone.utc
+                ).isoformat()
+                raised, incident, recorded = self.run_failing_main(
+                    state,
+                    report=report,
+                )
+                self.assertIsNone(raised)
+                self.assertFalse(incident["should_signal_failure"])
+                self.assertEqual(
+                    recorded["runs"][-1]["status"],
+                    recorded_status,
+                )
+                self.assertEqual(len(recorded["active_incidents"]), 1)
+
+    def test_scheduled_failure_is_raised_when_outage_continues(self):
+        now = datetime.now(timezone.utc)
+        state = default_run_state()
+        state["last_success_at"] = (now - timedelta(hours=5)).isoformat()
+        first = build_incident(
+            state,
+            FailureCategory.NETWORK,
+            "다른 원인으로 시작한 장애",
+            "dns_error",
+        )
+        state["active_incidents"][first["fingerprint"]]["first_seen_at"] = (
+            now - timedelta(hours=4)
+        ).isoformat()
+
+        raised, incident, recorded = self.run_failing_main(state)
+
+        self.assertIsNotNone(raised)
+        self.assertTrue(incident["should_signal_failure"])
+        signaled = recorded["active_incidents"][incident["fingerprint"]]
+        self.assertIn("failure_signaled_at", signaled)
+
+    def test_manual_failure_is_always_raised(self):
+        state = default_run_state()
+        state["last_success_at"] = datetime.now(timezone.utc).isoformat()
+        raised, _incident, _recorded = self.run_failing_main(
+            state,
+            event="workflow_dispatch",
+        )
+        self.assertIsNotNone(raised)
 
     def test_main_passes_configured_sources_to_validation(self):
         collected = CrawlReport(sources=[crawl_result()])

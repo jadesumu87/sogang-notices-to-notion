@@ -812,16 +812,16 @@ def report_deduplicated_failure(incident: dict[str, Any]) -> None:
     category = str(incident.get("category") or "unknown")
     count = int(incident.get("count") or 1)
     LOGGER.warning(
-        "동일한 예약 실행 실패 알림을 중복 기록하지 않습니다. "
-        "실행 결과는 실패로 유지됩니다: "
-        "유형=%s, 누적=%s",
+        "이번 동기화는 실패했지만 짧은 장애이거나 이미 알린 장애라 "
+        "실행 실패로 알리지 않습니다: 유형=%s, 누적=%s",
         category,
         count,
     )
     if should_emit_github_annotation():
         print(
-            "::warning title=반복 실패 지속::"
-            "동일 장애 알림 지문은 유지했으며 Actions 실행 결과는 실패로 기록합니다. "
+            "::warning title=동기화 실패(알림 보류)::"
+            "이번 실행은 공지를 모두 동기화하지 못했습니다. "
+            "장애가 이어지면 실행 실패로 알립니다. "
             f"유형={category}, 누적={count}"
         )
 
@@ -1290,17 +1290,17 @@ def main() -> None:
                 completed_notices,
             )
             if failure_deduplicated:
-                LOGGER.warning(
-                    "전체 동기화 실패가 반복됐습니다",
-                    exc_info=True,
-                )
+                LOGGER.warning("전체 동기화 실패", exc_info=True)
                 report_deduplicated_failure(incident)
+                return
             LOGGER.exception("전체 동기화 실패")
             raise
 
     if deferred_error is not None:
         if deferred_failure_deduplicated and deferred_incident is not None:
+            LOGGER.warning("동기화 안전 차단: %s", deferred_error)
             report_deduplicated_failure(deferred_incident)
+            return
         LOGGER.error("동기화 안전 차단: %s", deferred_error)
         raise deferred_error
 

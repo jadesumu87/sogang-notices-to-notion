@@ -161,11 +161,20 @@ def get_source_block_cooldown_seconds(consecutive_blocks: int = 1) -> int:
 
 
 def get_failure_repeat_seconds() -> int:
-    raw = os.environ.get("FAILURE_REPEAT_SECONDS", "21600").strip()
+    raw = os.environ.get("FAILURE_REPEAT_SECONDS", "86400").strip()
     try:
         value = int(raw)
     except ValueError:
-        return 21600
+        return 86400
+    return min(604800, max(0, value))
+
+
+def get_failure_alert_grace_seconds() -> int:
+    raw = os.environ.get("FAILURE_ALERT_GRACE_SECONDS", "10800").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return 10800
     return min(604800, max(0, value))
 
 
@@ -1693,6 +1702,45 @@ def mark_exception_failure(
     return state
 
 
+def should_signal_failure(state: dict[str, Any]) -> bool:
+    """이어지는 실패를 지금 실행 실패(메일)로 알릴지 정한다.
+
+    마지막 정상 실행 뒤의 실패는 원인이 바뀌어도 한 장애로 본다. 다음 실행에서 나을 수
+    있는 짧은 장애는 알리지 않고, 유예 시간이 지나도 이어지면 알린 뒤 반복 간격마다
+    다시 알린다. 상태를 저장하지 못해 유예가 끝나지 않는 일이 없도록, 마지막 정상 실행이
+    반복 간격보다 오래됐으면 유예하지 않는다.
+    """
+    now = datetime.now(timezone.utc)
+    repeat_seconds = get_failure_repeat_seconds()
+
+    def elapsed_since(value: object) -> Optional[float]:
+        recorded_at = parse_iso_datetime(str(value or ""))
+        return None if recorded_at is None else (now - recorded_at).total_seconds()
+
+    incidents = [
+        incident
+        for incident in state.get("active_incidents", {}).values()
+        if isinstance(incident, dict)
+    ]
+    for incident in incidents:
+        signaled = elapsed_since(incident.get("failure_signaled_at"))
+        if signaled is not None and 0 <= signaled < repeat_seconds:
+            return False
+    last_success = elapsed_since(state.get("last_success_at"))
+    if last_success is None or not 0 <= last_success < repeat_seconds:
+        return True
+    failing_for = max(
+        (
+            elapsed
+            for incident in incidents
+            if (elapsed := elapsed_since(incident.get("first_seen_at")))
+            is not None
+        ),
+        default=0.0,
+    )
+    return failing_for >= get_failure_alert_grace_seconds()
+
+
 def build_incident(
     state: dict[str, Any],
     category: FailureCategory,
@@ -1715,21 +1763,8 @@ def build_incident(
     previous = active_incidents.get(fingerprint, {})
     if not isinstance(previous, dict):
         previous = {}
-    previous_at = parse_iso_datetime(
-        str(previous.get("failure_signaled_at") or "")
-    )
-    elapsed = (
-        (datetime.now(timezone.utc) - previous_at).total_seconds()
-        if previous_at
-        else None
-    )
+    signal_failure = should_signal_failure(state)
     same_occurrence = previous.get("fingerprint") == fingerprint
-    should_signal_failure = (
-        not same_occurrence
-        or elapsed is None
-        or elapsed < 0
-        or elapsed >= get_failure_repeat_seconds()
-    )
     count = int(previous.get("count") or 0) + 1 if same_occurrence else 1
     occurrence_id = (
         str(previous.get("occurrence_id") or "")
@@ -1751,7 +1786,7 @@ def build_incident(
         ),
         "count": count,
         "occurrence_id": occurrence_id,
-        "should_signal_failure": should_signal_failure,
+        "should_signal_failure": signal_failure,
         "run_url": os.environ.get("GITHUB_SERVER_URL", "")
         + (
             f"/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}"
