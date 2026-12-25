@@ -540,18 +540,32 @@ def is_public_network_address(raw_address: str) -> bool:
     )
 
 
+class HostLookupError(socket.gaierror):
+    """주소를 조회하지 못한 일시적 장애. 위험한 주소로 확인된 경우와 구분한다."""
+
+    def __init__(self, hostname: str, cause: OSError) -> None:
+        super().__init__(cause.errno, cause.strerror or str(cause))
+        self.hostname = hostname
+
+
 def resolve_public_network_address_info(
     hostname: str,
     port: int,
 ) -> tuple[Any, ...]:
+    """공개 주소면 조회 결과를, 위험한 주소면 빈 값을 돌려준다.
+
+    조회 자체가 실패하면 HostLookupError를 올린다.
+    """
     try:
         address_info = socket.getaddrinfo(
             hostname,
             port,
             type=socket.SOCK_STREAM,
         )
-    except (OSError, UnicodeError, ValueError):
+    except (UnicodeError, ValueError):
         return ()
+    except OSError as exc:
+        raise HostLookupError(hostname, exc) from exc
     if not address_info:
         return ()
     addresses = {str(entry[4][0]) for entry in address_info if entry[4]}

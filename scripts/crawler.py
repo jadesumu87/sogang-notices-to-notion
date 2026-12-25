@@ -1,7 +1,7 @@
+import http.client
 import json
 import hashlib
 import os
-import socket
 import time
 import urllib.error
 import urllib.request
@@ -29,6 +29,7 @@ from notion_client import (
     ExternalDownloadRunStoppedError,
     UnsafeExternalDownloadError,
     build_external_download_opener,
+    transient_external_transport_reason,
 )
 from run_control import (
     check_run_control,
@@ -90,6 +91,7 @@ from settings import (
     should_include_non_top,
 )
 from utils import (
+    HostLookupError,
     build_site_headers,
     is_allowed_attachment_host,
     is_public_network_address,
@@ -435,6 +437,23 @@ class PlaywrightNetworkGuard:
         return False
 
     def handle_route(self, route: Any, request: Any) -> None:
+        try:
+            self._handle_route(route, request)
+        except HostLookupError as exc:
+            if str(request.resource_type or "").strip().lower() != "document":
+                route.abort()
+                return
+            self._reject_document(
+                route,
+                SiteFetchResult(
+                    ok=False,
+                    final_url=str(request.url or ""),
+                    category=FailureCategory.NETWORK,
+                    error=transient_external_transport_reason(exc),
+                ),
+            )
+
+    def _handle_route(self, route: Any, request: Any) -> None:
         resource_type = str(request.resource_type or "").strip().lower()
         if resource_type not in PLAYWRIGHT_NETWORK_RESOURCE_TYPES:
             route.abort()
@@ -832,35 +851,26 @@ def fetch_site_result(
     retry_not_found: bool = False,
 ) -> SiteFetchResult:
     max_bytes = get_site_response_max_bytes()
-    if not is_safe_external_download_target(url):
-        return SiteFetchResult(
-            ok=False,
-            final_url=url,
-            category=FailureCategory.SECURITY_POLICY,
-            error="unsafe_site_target",
-            attempts=0,
-        )
-    try:
-        ssl_context = source_ssl_context_for_url(url)
-    except SourceTLSConfigurationError:
-        LOGGER.error("%s TLS 인증서 보강 설정을 검증하지 못했습니다", label)
-        return SiteFetchResult(
-            ok=False,
-            final_url=url,
-            category=FailureCategory.SECURITY_POLICY,
-            error="source_tls_bundle_invalid",
-            attempts=0,
-        )
-    opener = build_external_download_opener(
-        before_redirect=lambda _url: reserve_site_request(),
-        ssl_context=ssl_context,
-    )
+    opener: Optional[urllib.request.OpenerDirector] = None
     for attempt in range(SITE_FETCH_MAX_RETRIES + 1):
         check_run_control()
-        if not reserve_site_request():
-            return source_budget_fetch_result(url, attempt)
-        req = urllib.request.Request(url, headers=build_site_headers())
         try:
+            if opener is None:
+                if not is_safe_external_download_target(url):
+                    return SiteFetchResult(
+                        ok=False,
+                        final_url=url,
+                        category=FailureCategory.SECURITY_POLICY,
+                        error="unsafe_site_target",
+                        attempts=attempt,
+                    )
+                opener = build_external_download_opener(
+                    before_redirect=lambda _url: reserve_site_request(),
+                    ssl_context=source_ssl_context_for_url(url),
+                )
+            if not reserve_site_request():
+                return source_budget_fetch_result(url, attempt)
+            req = urllib.request.Request(url, headers=build_site_headers())
             with opener.open(req, timeout=30) as resp:
                 content_encoding = str(
                     resp.headers.get("Content-Encoding") or ""
@@ -897,6 +907,15 @@ def fetch_site_result(
                     final_url=str(resp.geturl() or url),
                     attempts=attempt + 1,
                 )
+        except SourceTLSConfigurationError:
+            LOGGER.error("%s TLS 인증서 보강 설정을 검증하지 못했습니다", label)
+            return SiteFetchResult(
+                ok=False,
+                final_url=url,
+                category=FailureCategory.SECURITY_POLICY,
+                error="source_tls_bundle_invalid",
+                attempts=attempt,
+            )
         except UnsafeExternalDownloadError:
             return SiteFetchResult(
                 ok=False,
@@ -958,16 +977,18 @@ def fetch_site_result(
                 error=f"HTTP {exc.code}",
                 attempts=attempt + 1,
             )
-        except urllib.error.URLError as exc:
-            is_timeout = isinstance(exc.reason, socket.timeout)
-            if attempt < SITE_FETCH_MAX_RETRIES and is_timeout:
+        except (OSError, http.client.HTTPException) as exc:
+            reason = transient_external_transport_reason(exc)
+            detail = str(getattr(exc, "reason", "") or exc)
+            if reason and attempt < SITE_FETCH_MAX_RETRIES:
                 sleep_s = get_site_retry_sleep_seconds(attempt)
                 LOGGER.info(
-                    "%s 재시도(%s/%s): %s -> 타임아웃, 대기=%.1fs",
+                    "%s 재시도(%s/%s): %s -> %s, 대기=%.1fs",
                     label,
                     attempt + 1,
                     SITE_FETCH_MAX_RETRIES,
                     url,
+                    reason,
                     sleep_s,
                 )
                 if not sleep_with_source_request_budget(sleep_s):
@@ -976,40 +997,18 @@ def fetch_site_result(
                         attempt + 1,
                     )
                 continue
-            if is_timeout:
-                LOGGER.info("%s 실패: %s (타임아웃)", label, url)
-            else:
-                LOGGER.info("%s 실패: %s (%s)", label, url, exc.reason)
-            return SiteFetchResult(
-                ok=False,
-                final_url=url,
-                category=FailureCategory.NETWORK,
-                error="timeout" if is_timeout else str(exc.reason),
-                attempts=attempt + 1,
+            LOGGER.info(
+                "%s 실패: %s (%s: %s)",
+                label,
+                url,
+                reason or type(exc).__name__,
+                detail,
             )
-        except socket.timeout:
-            if attempt < SITE_FETCH_MAX_RETRIES:
-                sleep_s = get_site_retry_sleep_seconds(attempt)
-                LOGGER.info(
-                    "%s 재시도(%s/%s): %s -> 타임아웃, 대기=%.1fs",
-                    label,
-                    attempt + 1,
-                    SITE_FETCH_MAX_RETRIES,
-                    url,
-                    sleep_s,
-                )
-                if not sleep_with_source_request_budget(sleep_s):
-                    return source_budget_fetch_result(
-                        url,
-                        attempt + 1,
-                    )
-                continue
-            LOGGER.info("%s 실패: %s (타임아웃)", label, url)
             return SiteFetchResult(
                 ok=False,
                 final_url=url,
                 category=FailureCategory.NETWORK,
-                error="timeout",
+                error=reason or detail,
                 attempts=attempt + 1,
             )
     return SiteFetchResult(
@@ -3175,7 +3174,7 @@ class SogangSourceAdapter:
                 if value
             )
             return api_result
-        return crawl_top_items_playwright_result(
+        fallback_result = crawl_top_items_playwright_result(
             source,
             include_non_top,
             non_top_max_pages,
@@ -3187,6 +3186,22 @@ class SogangSourceAdapter:
             targeted_refresh_ids,
             source_state,
         )
+        if (
+            not fallback_result.write_safe
+            and fallback_result.category != FailureCategory.SECURITY_POLICY
+        ):
+            # 예비 수집까지 실패하면 원래 원인인 API 오류를 앞세워 남긴다.
+            if api_result.category != FailureCategory.NONE:
+                fallback_result.category = api_result.category
+            fallback_result.error = ";".join(
+                value
+                for value in (
+                    f"api:{api_result.error}" if api_result.error else "",
+                    fallback_result.error,
+                )
+                if value
+            )
+        return fallback_result
 
 
 def crawl_sources(
@@ -5029,15 +5044,32 @@ def crawl_top_items_playwright_result(
             original,
             "fallback_browser_unsafe_source",
         )
-    pinned_address_info = resolve_public_network_address_info(
-        source_host,
-        443,
-    )
     try:
+        pinned_address_info = resolve_public_network_address_info(
+            source_host,
+            443,
+        )
         network_guard = PlaywrightNetworkGuard(
             source_host,
             pinned_address_info,
             CURRENT_SOURCE_REQUEST_BUDGET.get(),
+        )
+        source_allowed = network_guard.validate_navigation_url(
+            source.list_url,
+            "fallback_browser_unsafe_source",
+        )
+    except HostLookupError:
+        return crawl_top_items_http_result(
+            source,
+            include_non_top,
+            non_top_max_pages,
+            known_ids,
+            incremental,
+            original,
+            reconcile_mode,
+            refresh_known_ids,
+            targeted_refresh_ids,
+            source_state,
         )
     except ValueError:
         return playwright_security_result(
@@ -5045,10 +5077,7 @@ def crawl_top_items_playwright_result(
             original,
             "fallback_browser_unsafe_source",
         )
-    if not network_guard.validate_navigation_url(
-        source.list_url,
-        "fallback_browser_unsafe_source",
-    ):
+    if not source_allowed:
         return playwright_security_result(
             source,
             original,
@@ -5592,7 +5621,7 @@ def crawl_top_items_playwright_result(
                 targeted_refresh_ids,
                 source_state,
             )
-        except PlaywrightError as exc:
+        except (PlaywrightError, HostLookupError) as exc:
             browser_result = SourceCrawlResult(
                 source=source,
                 status=SourceStatus.FAILED,

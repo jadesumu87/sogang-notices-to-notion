@@ -693,6 +693,47 @@ class FallbackContractTests(unittest.TestCase):
         self.assertEqual(result.items, [fallback_item])
         self.assertFalse(result.write_safe)
 
+    def test_failed_fallback_keeps_api_failure_as_the_cause(self):
+        for fallback_category, expected in (
+            (FailureCategory.SOURCE_CONTRACT, FailureCategory.NETWORK),
+            (FailureCategory.SECURITY_POLICY, FailureCategory.SECURITY_POLICY),
+        ):
+            api_result = SourceCrawlResult(
+                source=self.source,
+                status=SourceStatus.FAILED,
+                method="api",
+                category=FailureCategory.NETWORK,
+                error="dns_error",
+                termination_reason="page_error",
+            )
+            fallback_result = SourceCrawlResult(
+                source=self.source,
+                status=SourceStatus.DEGRADED,
+                method="fallback_http",
+                category=fallback_category,
+                error="fallback_list_contract_invalid",
+            )
+            with (
+                self.subTest(fallback_category=fallback_category),
+                patch.object(crawler, "sleep_with_run_control"),
+                patch.object(
+                    crawler,
+                    "crawl_top_items_api_result",
+                    return_value=api_result,
+                ),
+                patch.object(
+                    crawler,
+                    "crawl_top_items_playwright_result",
+                    return_value=fallback_result,
+                ),
+            ):
+                result = crawler.SogangSourceAdapter().crawl(self.source)
+            self.assertEqual(result.category, expected)
+            self.assertEqual(
+                result.error.startswith("api:dns_error;"),
+                expected == FailureCategory.NETWORK,
+            )
+
     def test_fallback_circuit_opens_and_success_resets_it(self):
         state = default_run_state()
         failed = SourceCrawlResult(

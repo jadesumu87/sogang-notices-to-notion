@@ -59,6 +59,7 @@ from settings import (
     should_upload_files_to_notion,
 )
 from utils import (
+    HostLookupError,
     build_file_block,
     build_pdf_block,
     build_site_headers,
@@ -1057,7 +1058,12 @@ class ValidatedExternalRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise ExternalDownloadRunStoppedError(
                 policy.stopped_reason or "external_download_stopped"
             )
-        if not is_safe_external_download_target(newurl):
+        try:
+            safe_target = is_safe_external_download_target(newurl)
+        except HostLookupError:
+            fp.close()
+            raise
+        if not safe_target:
             fp.close()
             raise UnsafeExternalDownloadError(newurl)
         if policy is not None and policy.host_circuit_reason(newurl):
@@ -1423,10 +1429,21 @@ def _download_file_bytes_with_policy(
         check_run_control()
         if not policy.can_continue():
             return None, None
-        if not is_safe_external_download_target(
-            url,
-            require_file_hint=require_file_hint,
-        ):
+        try:
+            safe_target = is_safe_external_download_target(
+                url,
+                require_file_hint=require_file_hint,
+            )
+        except HostLookupError as exc:
+            if retry_external_download_failure(
+                policy,
+                url,
+                attempt,
+                transient_external_transport_reason(exc),
+            ):
+                continue
+            return None, None
+        if not safe_target:
             LOGGER.warning("외부 파일 다운로드 대상 차단: %s", request_target)
             return None, None
         if not policy.reserve_request(url):
@@ -1546,7 +1563,11 @@ def _download_file_bytes_with_policy(
                 url,
                 attempt,
                 reason,
-                circuit_url=attempt_target,
+                circuit_url=(
+                    f"https://{exc.hostname}/"
+                    if isinstance(exc, HostLookupError)
+                    else attempt_target
+                ),
             ):
                 continue
             return None, None

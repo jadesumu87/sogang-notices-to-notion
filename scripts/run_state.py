@@ -25,6 +25,7 @@ from models import (
 
 STATE_SCHEMA_VERSION = 2
 RECONCILE_TIMEZONE = ZoneInfo("Asia/Seoul")
+SOURCE_BLOCK_INITIAL_COOLDOWN_SECONDS = 1800
 PUBLIC_CACHE_SOURCE_FIELDS = frozenset(
     {
         "classification",
@@ -49,6 +50,7 @@ PUBLIC_CACHE_SOURCE_FIELDS = frozenset(
         "notice_refresh_state",
         "observed_ids",
         "pending_notice_ids",
+        "source_circuit_count",
         "source_circuit_open_until",
         "status",
         "top_absence_counts",
@@ -147,13 +149,15 @@ def get_fallback_cooldown_seconds() -> int:
     return min(86400, max(60, value))
 
 
-def get_source_block_cooldown_seconds() -> int:
+def get_source_block_cooldown_seconds(consecutive_blocks: int = 1) -> int:
+    """처음에는 짧게 쉬고, 연속으로 막힐 때마다 상한까지 두 배씩 늘린다."""
     raw = os.environ.get("SOURCE_BLOCK_COOLDOWN_SECONDS", "21600").strip()
     try:
-        value = int(raw)
+        maximum = min(604800, max(300, int(raw)))
     except ValueError:
-        return 21600
-    return min(604800, max(300, value))
+        maximum = 21600
+    doublings = min(max(consecutive_blocks - 1, 0), 16)
+    return min(maximum, SOURCE_BLOCK_INITIAL_COOLDOWN_SECONDS << doublings)
 
 
 def get_failure_repeat_seconds() -> int:
@@ -1077,6 +1081,7 @@ def update_state_from_report(
             source_state.pop("last_fallback_failure_at", None)
             source_state.pop("source_circuit_open_until", None)
             source_state.pop("source_circuit_reason", None)
+            source_state.pop("source_circuit_count", None)
         if (
             result.write_safe
             and result.source.config_fk not in unsafe_sources
@@ -1310,8 +1315,15 @@ def update_state_from_report(
                         ),
                     ),
                 )
+                consecutive_blocks = (
+                    safe_nonnegative_int(
+                        source_state.get("source_circuit_count")
+                    )
+                    + 1
+                )
+                source_state["source_circuit_count"] = consecutive_blocks
                 cooldown_seconds = max(
-                    get_source_block_cooldown_seconds(),
+                    get_source_block_cooldown_seconds(consecutive_blocks),
                     retry_after_seconds,
                 )
                 source_state["source_circuit_open_until"] = (

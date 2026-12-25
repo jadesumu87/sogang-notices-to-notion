@@ -874,6 +874,51 @@ class RunStateTests(unittest.TestCase):
         self.assertEqual(second["count"], 2)
         self.assertEqual(first["first_seen_at"], second["first_seen_at"])
 
+    def test_source_block_grows_only_while_it_repeats(self):
+        state = run_state.default_run_state()
+        blocked = source_result(
+            "141",
+            SourceStatus.FAILED,
+            [],
+            error="access_forbidden",
+            category=FailureCategory.SECURITY_POLICY,
+        )
+        blocked.method = "api_source_circuit_open"
+
+        def block_minutes(result=blocked):
+            before = datetime.now(timezone.utc)
+            run_state.update_state_from_report(
+                state,
+                CrawlReport([result]),
+                full_reconcile=False,
+                applied_source_ids=set(),
+            )
+            until = datetime.fromisoformat(
+                state["sources"]["141"]["source_circuit_open_until"]
+            )
+            return round((until - before).total_seconds() / 60)
+
+        self.assertEqual(
+            [block_minutes() for _ in range(6)],
+            [30, 60, 120, 240, 360, 360],
+        )
+        blocked.retry_after_seconds = 36000.0
+        self.assertEqual(block_minutes(), 600)
+        blocked.retry_after_seconds = None
+
+        state["state_checksum"] = run_state.state_checksum(state)
+        public = run_state.build_public_cache_state(state)
+        self.assertEqual(public["sources"]["141"]["source_circuit_count"], 7)
+
+        run_state.update_state_from_report(
+            state,
+            CrawlReport([source_result("141", SourceStatus.SUCCESS, ["1001"])]),
+            full_reconcile=False,
+            applied_source_ids={"141"},
+        )
+        self.assertNotIn("source_circuit_count", state["sources"]["141"])
+        self.assertEqual(block_minutes(), 30)
+
     def test_undelivered_repeated_incident_is_not_suppressed(self):
         state = run_state.default_run_state()
         first = run_state.build_incident(
