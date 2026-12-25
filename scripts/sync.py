@@ -2,7 +2,7 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import datetime, timezone
 from ipaddress import IPv6Address, ip_address
 from typing import Any, Optional
@@ -3402,6 +3402,7 @@ def disable_missing_top(
     eligible_notice_ids: Optional[set[str]] = None,
     planned_candidates: Optional[list[dict[str, Any]]] = None,
     total_top_count: Optional[int] = None,
+    verified_notice_ids: Collection[str] = frozenset(),
 ) -> int:
     if planned_candidates is None:
         planned_pages, candidates = inspect_missing_top(
@@ -3429,6 +3430,7 @@ def disable_missing_top(
             source_id,
             total_top_count,
             candidates,
+            verified_notice_ids,
         )
     expected_fingerprints = top_candidate_fingerprints(candidates)
     current_top_pages, current_candidates = inspect_missing_top(
@@ -3461,6 +3463,7 @@ def disable_missing_top(
             source_id,
             len(current_top_pages),
             current_candidates,
+            verified_notice_ids,
         )
     candidates = current_candidates
     candidate_ids = [
@@ -3575,10 +3578,23 @@ def validate_top_disable_candidates(
     source_id: str,
     total_top_count: int,
     candidates: list[dict[str, Any]],
+    verified_notice_ids: Collection[str] = frozenset(),
 ) -> None:
-    ratio = top_disable_ratio(total_top_count, len(candidates))
-    if top_disable_limit_exceeded(total_top_count, len(candidates)):
+    """목록에서 사라진 TOP이 한꺼번에 많으면 막는다.
+
+    출처 목록이 연속으로 일반 공지라고 확인해 준 공지는 수집 오류가 아니므로 세지 않는다.
+    """
+    count = sum(
+        extract_rich_text_value(
+            page.get("properties", {}),
+            NOTICE_ID_PROPERTY,
+        )
+        not in verified_notice_ids
+        for page in candidates
+    )
+    ratio = top_disable_ratio(total_top_count, count)
+    if top_disable_limit_exceeded(total_top_count, count):
         raise RuntimeError(
             f"TOP 해제 안전 한도 초과: 출처={source_id}, "
-            f"해제={len(candidates)}, 전체={total_top_count}, 비율={ratio:.3f}"
+            f"해제={count}, 전체={total_top_count}, 비율={ratio:.3f}"
         )

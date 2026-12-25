@@ -7244,6 +7244,7 @@ class SyncSafetyTests(unittest.TestCase):
         method: str,
         candidates: list[dict],
         listed_ids: list[str],
+        previously_absent_ids: tuple[str, ...] = (),
     ):
         result = source_result("2", SourceStatus.SUCCESS, [])
         result.method = method
@@ -7287,6 +7288,21 @@ class SyncSafetyTests(unittest.TestCase):
                 "database",
                 report,
                 False,
+                previous_state={
+                    "runs": [{"run_id": "run-previous"}],
+                    "sources": {
+                        "2": {
+                            "top_absence_counts": {
+                                notice_id: 1
+                                for notice_id in previously_absent_ids
+                            },
+                            "top_absence_last_run_id": "run-previous",
+                            "top_absence_last_observed_at": (
+                                datetime.now(timezone.utc).isoformat()
+                            ),
+                        }
+                    },
+                },
                 run_id="run-first-listing",
             )
         return counters, disable.call_args.kwargs["eligible_notice_ids"]
@@ -7338,6 +7354,53 @@ class SyncSafetyTests(unittest.TestCase):
             counters.top_absence_observations["2"],
             ["1", "2", "3", "4", "5"],
         )
+
+    def test_mass_regular_listing_is_disabled_after_next_confirmation(self):
+        notice_ids = [str(value) for value in range(1, 6)]
+        candidates = [
+            managed_page(f"page-{value}", "2", value) for value in notice_ids
+        ]
+
+        counters, eligible = self.run_listed_top_report(
+            "api",
+            candidates,
+            notice_ids,
+            tuple(notice_ids),
+        )
+
+        self.assertEqual(eligible, set(notice_ids))
+        self.assertEqual(counters.top_disabled, 5)
+
+    def test_mass_disappearance_is_still_blocked_after_confirmation(self):
+        notice_ids = [str(value) for value in range(1, 6)]
+        candidates = [
+            managed_page(f"page-{value}", "2", value) for value in notice_ids
+        ]
+
+        for method, listed_ids in (
+            ("api", []),
+            ("fallback_playwright", notice_ids),
+        ):
+            with (
+                self.subTest(method=method),
+                self.assertRaisesRegex(RuntimeError, "안전 한도 초과"),
+            ):
+                self.run_listed_top_report(
+                    method,
+                    candidates,
+                    listed_ids,
+                    tuple(notice_ids),
+                )
+
+    def test_verified_notices_are_not_counted_toward_top_limit(self):
+        pages = [
+            managed_page(f"page-{value}", "141", str(value))
+            for value in range(1, 7)
+        ]
+        every_id = {str(value) for value in range(1, 7)}
+        sync.validate_top_disable_candidates("141", 6, pages, every_id)
+        with self.assertRaisesRegex(RuntimeError, "해제=4, 전체=6"):
+            sync.validate_top_disable_candidates("141", 6, pages, {"1", "2"})
 
     def test_shrink_candidate_requires_next_consecutive_run(self):
         attachment = {

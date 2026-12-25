@@ -2275,7 +2275,8 @@ def top_disable_eligible_ids(
     state: dict[str, Any],
     source_state: object,
     logical_run_id: str,
-) -> tuple[set[str], set[str]]:
+) -> tuple[set[str], set[str], set[str]]:
+    """해제할 공지, 이번에 바로 해제할 공지, 연속으로 일반 공지로 확인된 공지."""
     prior_absences = (
         source_state.get("top_absence_counts", {})
         if isinstance(source_state, dict)
@@ -2303,10 +2304,11 @@ def top_disable_eligible_ids(
         else set()
     )
     immediate = listed - confirmed
+    verified = confirmed & listed
     mass_held = 0
     if immediate and top_disable_limit_exceeded(
         total_top_count,
-        len(confirmed | immediate),
+        len((confirmed - verified) | immediate),
     ):
         mass_held = len(immediate)
         immediate = set()
@@ -2321,7 +2323,7 @@ def top_disable_eligible_ids(
             len(missing_ids - eligible),
             mass_held,
         )
-    return eligible, immediate
+    return eligible, immediate, verified
 
 
 def validated_pending_context(
@@ -2799,7 +2801,7 @@ def _apply_report(
             if isinstance(source_states, dict)
             else {}
         )
-        eligible, _immediate = top_disable_eligible_ids(
+        eligible, _immediate, verified = top_disable_eligible_ids(
             result,
             missing_ids,
             len(first_top_pages),
@@ -2824,6 +2826,7 @@ def _apply_report(
             source_id,
             len(first_top_pages),
             first_eligible_candidates,
+            verified,
         )
         second_top_pages, second_candidates = inspect_missing_top(
             token,
@@ -2853,6 +2856,7 @@ def _apply_report(
             source_id,
             len(second_top_pages),
             second_eligible_candidates,
+            verified,
         )
         disabled = disable_missing_top(
             token,
@@ -2862,6 +2866,7 @@ def _apply_report(
             eligible_notice_ids=eligible,
             planned_candidates=second_candidates,
             total_top_count=len(second_top_pages),
+            verified_notice_ids=verified,
         )
         counters.top_disabled += disabled
         counters.writes += disabled
@@ -3438,7 +3443,7 @@ def build_dry_run_plan(
                 f"TOP 연속 검증 중 대상이 변경되었습니다: {source_id}"
             )
         source_state = source_states.get(source_id, {})
-        eligible, immediate = top_disable_eligible_ids(
+        eligible, immediate, verified = top_disable_eligible_ids(
             result,
             top_candidate_ids(second_candidates),
             len(second_top_pages),
@@ -3459,6 +3464,7 @@ def build_dry_run_plan(
             source_id,
             len(second_top_pages),
             eligible_candidates,
+            verified,
         )
         for page in eligible_candidates:
             notice_id = extract_rich_text_value(

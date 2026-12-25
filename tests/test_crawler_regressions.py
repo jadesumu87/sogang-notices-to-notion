@@ -4372,6 +4372,7 @@ class DestructiveMutationRegressionTests(unittest.TestCase):
             eligible_notice_ids=None,
             planned_candidates=None,
             total_top_count=None,
+            verified_notice_ids=frozenset(),
         ):
             eligible = set(eligible_notice_ids or set())
             disable_calls.append((set(current_ids), eligible))
