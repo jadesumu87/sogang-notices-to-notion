@@ -943,14 +943,21 @@ class NotionProtocolTests(unittest.TestCase):
 
         self.assertEqual(urlopen.call_count, 1)
 
-    def test_file_upload_creation_does_not_retry_server_error(self):
+    def test_file_upload_creation_retries_server_error(self):
+        created = {"id": "upload-id", "status": "pending"}
         with (
             patch.object(notion_client, "wait_for_notion_request_slot"),
-            patch.object(notion_client.time, "sleep"),
+            patch.object(notion_client, "sleep_with_run_control"),
             patch.object(
                 notion_client,
                 "open_notion_request",
-                side_effect=build_http_error(500),
+                side_effect=[
+                    build_http_error(500),
+                    JsonResponse(
+                        created,
+                        "https://api.notion.com/v1/file_uploads",
+                    ),
+                ],
             ) as urlopen,
         ):
             result = notion_client.create_file_upload(
@@ -959,16 +966,17 @@ class NotionProtocolTests(unittest.TestCase):
                 "application/pdf",
             )
 
-        self.assertIsNone(result)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(result, created)
+        self.assertEqual(urlopen.call_count, 2)
 
-    def test_file_upload_transfer_does_not_retry_timeout(self):
+    def transfer_file(self, outcomes):
         with (
-            patch.object(notion_client.time, "sleep"),
+            patch.object(notion_client, "wait_for_notion_request_slot"),
+            patch.object(notion_client, "sleep_with_run_control"),
             patch.object(
                 notion_client,
                 "open_notion_request",
-                side_effect=socket.timeout(),
+                side_effect=outcomes,
             ) as urlopen,
         ):
             result = notion_client.send_file_upload(
@@ -978,29 +986,52 @@ class NotionProtocolTests(unittest.TestCase):
                 "application/pdf",
                 b"payload",
             )
+        return result, [
+            call.args[0].get_method() for call in urlopen.call_args_list
+        ]
 
+    def test_file_upload_transfer_resends_only_when_not_stored(self):
+        status_url = "https://api.notion.com/v1/file_uploads/upload-id"
+        uploaded = {"status": "uploaded"}
+        for failure in (socket.timeout(), build_http_error(503)):
+            with self.subTest(failure=type(failure).__name__):
+                result, methods = self.transfer_file(
+                    [
+                        failure,
+                        JsonResponse({"status": "pending"}, status_url),
+                        JsonResponse(uploaded, status_url + "/send"),
+                    ]
+                )
+                self.assertEqual(result, uploaded)
+                self.assertEqual(methods, ["POST", "GET", "POST"])
+
+    def test_file_upload_transfer_accepts_lost_success_response(self):
+        uploaded = {"status": "uploaded"}
+        result, methods = self.transfer_file(
+            [
+                socket.timeout(),
+                JsonResponse(
+                    uploaded,
+                    "https://api.notion.com/v1/file_uploads/upload-id",
+                ),
+            ]
+        )
+        self.assertEqual(result, uploaded)
+        self.assertEqual(methods, ["POST", "GET"])
+
+    def test_file_upload_transfer_stops_after_bounded_attempts(self):
+        attempts = notion_client.EXTERNAL_UPLOAD_MAX_RETRIES + 1
+        result, methods = self.transfer_file(
+            [socket.timeout() for _ in range(attempts * 2)]
+        )
         self.assertIsNone(result)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(methods.count("POST"), attempts)
+        self.assertEqual(methods.count("GET"), attempts - 1)
 
-    def test_file_upload_transfer_does_not_retry_server_error(self):
-        with (
-            patch.object(notion_client.time, "sleep"),
-            patch.object(
-                notion_client,
-                "open_notion_request",
-                side_effect=build_http_error(503),
-            ) as urlopen,
-        ):
-            result = notion_client.send_file_upload(
-                "token",
-                "https://api.notion.com/v1/file_uploads/upload-id/send",
-                "notice.pdf",
-                "application/pdf",
-                b"payload",
-            )
-
+    def test_file_upload_transfer_does_not_retry_rejected_request(self):
+        result, methods = self.transfer_file([build_http_error(400)])
         self.assertIsNone(result)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(methods, ["POST"])
 
     def test_file_upload_transfer_rejects_noncanonical_targets(self):
         targets = (

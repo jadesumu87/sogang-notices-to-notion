@@ -86,6 +86,7 @@ NOTION_MIN_REQUEST_INTERVAL_SECONDS = 0.35
 NOTION_MAX_RETRIES = 5
 NOTION_RATE_LIMIT_BASE_DELAY_SECONDS = 3.0
 NOTION_TRANSIENT_BASE_DELAY_SECONDS = 1.0
+NOTION_TRANSIENT_STATUS_CODES = frozenset({409, 500, 502, 503, 504})
 NEXT_NOTION_REQUEST_AT = 0.0
 EXTERNAL_FETCH_MAX_RETRIES = 3
 EXTERNAL_UPLOAD_MAX_RETRIES = 3
@@ -2551,7 +2552,8 @@ def is_notion_request_retry_safe(method: str, url: str) -> bool:
     if normalized_method == "GET":
         return True
     if normalized_method == "POST":
-        return path == "/v1/search" or bool(
+        # 쓰지 않은 파일 업로드 객체는 Notion이 만료시키므로 다시 만들어도 된다.
+        return path in {"/v1/search", "/v1/file_uploads"} or bool(
             re.fullmatch(r"/v1/data_sources/[^/]+/query", path)
         )
     if normalized_method == "PATCH":
@@ -2564,12 +2566,40 @@ def is_notion_request_retry_safe(method: str, url: str) -> bool:
 def should_retry_notion_http_error(method: str, url: str, status_code: int) -> bool:
     if status_code == 429:
         return True
-    return is_notion_request_retry_safe(method, url) and status_code in {
-        500,
-        502,
-        503,
-        504,
-    }
+    return (
+        is_notion_request_retry_safe(method, url)
+        and status_code in NOTION_TRANSIENT_STATUS_CODES
+    )
+
+
+def should_retry_notion_transport_error(
+    method: str,
+    url: str,
+    exc: BaseException,
+) -> bool:
+    """응답을 받지 못한 요청을 다시 보내도 중복되지 않는지 확인한다."""
+    if method.upper() == "DELETE" or is_notion_request_retry_safe(method, url):
+        return True
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else None
+    # 서버에 닿기 전에 실패한 요청은 만들기·추가 요청이어도 다시 보낼 수 있다.
+    return isinstance(reason, (socket.gaierror, ConnectionRefusedError))
+
+
+def describe_notion_transport_error(exc: BaseException) -> str:
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return "invalid_response"
+    return transient_external_transport_reason(exc) or str(
+        getattr(exc, "reason", "") or exc
+    )
+
+
+def read_http_error_body(exc: urllib.error.HTTPError) -> str:
+    try:
+        return exc.read().decode("utf-8", errors="replace")
+    except (OSError, http.client.HTTPException):
+        return ""
+    finally:
+        exc.close()
 
 
 def notion_request(
@@ -2577,6 +2607,8 @@ def notion_request(
     url: str,
     token: str,
     payload: Optional[JsonObject] = None,
+    *,
+    max_retries: int = NOTION_MAX_RETRIES,
 ) -> JsonObject:
     if not is_notion_api_url(url):
         request_target = summarize_request_target(url)
@@ -2595,9 +2627,7 @@ def notion_request(
             target=request_target,
         )
     data = encode_notion_payload(payload)
-    max_retries = NOTION_MAX_RETRIES
     request_target = summarize_request_target(url)
-    retry_safe = is_notion_request_retry_safe(method, url)
 
     for attempt in range(max_retries + 1):
         check_run_control()
@@ -2627,8 +2657,7 @@ def notion_request(
                     )
                 return cast(JsonObject, json.load(resp))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            exc.close()
+            body = read_http_error_body(exc)
             error_payload = parse_notion_error_payload(body)
             notion_code = str(error_payload.get("code") or "").strip() or None
             notion_message = str(error_payload.get("message") or "").strip()
@@ -2678,36 +2707,18 @@ def notion_request(
                 request_id=request_id,
                 hint=hint,
             ) from exc
-        except (socket.timeout, TimeoutError) as exc:
-            if retry_safe and attempt < max_retries:
-                sleep_s = get_retry_sleep_seconds(attempt)
-                LOGGER.info(
-                    "Notion API 재시도(%s/%s): %s %s -> 타임아웃, 대기=%.1fs",
-                    attempt + 1,
-                    max_retries,
-                    method,
-                    request_target,
-                    sleep_s,
-                )
-                sleep_with_run_control(sleep_s)
-                continue
-            raise NotionRequestError(
-                format_notion_error_message(
-                    method,
-                    request_target,
-                    None,
-                    None,
-                    "timeout",
-                    None,
-                    "",
-                ),
-                reason="timeout",
-                method=method,
-                target=request_target,
-            ) from exc
-        except urllib.error.URLError as exc:
-            is_timeout = isinstance(exc.reason, socket.timeout)
-            if retry_safe and attempt < max_retries:
+        except (
+            OSError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        ) as exc:
+            transport_reason = describe_notion_transport_error(exc)
+            if attempt < max_retries and should_retry_notion_transport_error(
+                method,
+                url,
+                exc,
+            ):
                 sleep_s = get_retry_sleep_seconds(attempt)
                 LOGGER.info(
                     "Notion API 재시도(%s/%s): %s %s -> %s, 대기=%.1fs",
@@ -2715,37 +2726,22 @@ def notion_request(
                     max_retries,
                     method,
                     request_target,
-                    "timeout" if is_timeout else exc.reason,
+                    transport_reason,
                     sleep_s,
                 )
                 sleep_with_run_control(sleep_s)
                 continue
-            if is_timeout:
-                raise NotionRequestError(
-                    format_notion_error_message(
-                        method,
-                        request_target,
-                        None,
-                        None,
-                        "timeout",
-                        None,
-                        "",
-                    ),
-                    reason="timeout",
-                    method=method,
-                    target=request_target,
-                ) from exc
             raise NotionRequestError(
                 format_notion_error_message(
                     method,
                     request_target,
                     None,
                     None,
-                    str(exc.reason),
+                    transport_reason,
                     None,
                     "",
                 ),
-                reason=str(exc.reason),
+                reason=transport_reason,
                 method=method,
                 target=request_target,
             ) from exc
@@ -2806,36 +2802,60 @@ def send_file_upload(
                     return None
                 return cast(JsonObject, json.load(resp))
         except urllib.error.HTTPError as exc:
-            body_text = exc.read().decode("utf-8", errors="replace")
-            exc.close()
-            if exc.code == 429 and attempt < EXTERNAL_UPLOAD_MAX_RETRIES:
-                sleep_s = get_external_retry_sleep_seconds(
-                    attempt,
-                    retry_after=exc.headers.get("Retry-After"),
-                )
-                LOGGER.info(
-                    "파일 업로드 전송 재시도(%s/%s): %s -> HTTP %s, 대기=%.1fs",
-                    attempt + 1,
-                    EXTERNAL_UPLOAD_MAX_RETRIES,
-                    request_target,
-                    exc.code,
-                    sleep_s,
-                )
-                sleep_with_run_control(sleep_s)
-                continue
-            LOGGER.info("파일 업로드 전송 실패: HTTP %s (%s)", exc.code, body_text)
+            detail = read_http_error_body(exc)
+            reason = f"HTTP {exc.code}"
+            retry_after = exc.headers.get("Retry-After")
+            retryable = exc.code == 429 or (
+                exc.code in NOTION_TRANSIENT_STATUS_CODES
+            )
+        except (
+            OSError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        ) as exc:
+            detail = type(exc).__name__
+            reason = describe_notion_transport_error(exc)
+            retry_after = None
+            retryable = True
+        if not retryable or attempt >= EXTERNAL_UPLOAD_MAX_RETRIES:
+            LOGGER.info("파일 업로드 전송 실패: %s (%s)", reason, detail)
             return None
-        except urllib.error.URLError as exc:
-            is_timeout = isinstance(exc.reason, socket.timeout)
-            if is_timeout:
-                LOGGER.info("파일 업로드 전송 실패: 타임아웃")
-            else:
-                LOGGER.info("파일 업로드 전송 실패: %s", exc.reason)
-            return None
-        except socket.timeout:
-            LOGGER.info("파일 업로드 전송 실패: 타임아웃")
-            return None
+        sleep_s = get_external_retry_sleep_seconds(
+            attempt,
+            retry_after=retry_after,
+        )
+        LOGGER.info(
+            "파일 업로드 전송 재시도(%s/%s): %s -> %s, 대기=%.1fs",
+            attempt + 1,
+            EXTERNAL_UPLOAD_MAX_RETRIES,
+            request_target,
+            reason,
+            sleep_s,
+        )
+        sleep_with_run_control(sleep_s)
+        # 응답만 못 받았을 수 있으므로 이미 올라갔는지 먼저 확인한다.
+        completed = find_completed_file_upload(token, upload_id)
+        if completed is not None:
+            return completed
     return None
+
+
+def find_completed_file_upload(
+    token: str,
+    upload_id: str,
+) -> Optional[JsonObject]:
+    try:
+        upload = notion_request(
+            "GET",
+            f"https://api.notion.com/v1/file_uploads/{quote(upload_id, safe='')}",
+            token,
+            max_retries=0,
+        )
+    except NotionRequestError as exc:
+        LOGGER.info("파일 업로드 상태 확인 실패: %s", exc)
+        return None
+    return upload if upload.get("status") == "uploaded" else None
 
 
 def upload_external_file_to_notion(

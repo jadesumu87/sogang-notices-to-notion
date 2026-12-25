@@ -25,6 +25,7 @@ from models import (
     SourceStatus,
 )
 from run_state import (
+    classify_exception,
     default_run_state,
     update_state_from_report,
 )
@@ -55,6 +56,24 @@ def lookup_error() -> socket.gaierror:
         socket.EAI_AGAIN,
         "Temporary failure in name resolution",
     )
+
+
+class NotionResponse:
+    def __init__(self, body: bytes, url: str) -> None:
+        self.body = body
+        self.url = url
+
+    def __enter__(self) -> "NotionResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def geturl(self) -> str:
+        return self.url
+
+    def read(self, _size: int = -1) -> bytes:
+        return self.body
 
 
 class FakeResolver:
@@ -450,6 +469,103 @@ class ExternalDownloadTests(TransientNetworkTestCase):
         result, circuits = self.download(FILE_URL)
         self.assertEqual(result, (None, None))
         self.assertEqual(circuits, {OTHER_HOST: "dns_error"})
+
+
+class NotionRequestTests(TransientNetworkTestCase):
+    PAGE_URL = "https://api.notion.com/v1/pages/page-id"
+    CREATE_URL = "https://api.notion.com/v1/pages"
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        outcomes: list[Any],
+    ) -> tuple[Any, int]:
+        with (
+            patch.object(notion_client, "wait_for_notion_request_slot"),
+            patch.object(
+                notion_client,
+                "open_notion_request",
+                side_effect=outcomes,
+            ) as opened,
+        ):
+            try:
+                result: Any = notion_client.notion_request(method, url, "t", {})
+            except notion_client.NotionRequestError as exc:
+                result = exc
+        return result, opened.call_count
+
+    def test_dropped_connection_is_retried_for_repeatable_requests(self) -> None:
+        for method, url in (
+            ("GET", self.PAGE_URL),
+            ("PATCH", self.PAGE_URL),
+            ("DELETE", "https://api.notion.com/v1/blocks/block-id"),
+        ):
+            for error in (
+                http.client.RemoteDisconnected("closed"),
+                ConnectionResetError(104, "reset"),
+                ssl.SSLEOFError(8, "unexpected eof"),
+                http.client.IncompleteRead(b"{"),
+                urllib.error.URLError(lookup_error()),
+                socket.timeout("timed out"),
+            ):
+                with self.subTest(method=method, error=type(error).__name__):
+                    response = NotionResponse(b'{"ok": true}', url)
+                    result, count = self.request(method, url, [error, response])
+                    self.assertEqual(result, {"ok": True})
+                    self.assertEqual(count, 2)
+
+    def test_truncated_response_is_read_again(self) -> None:
+        result, count = self.request(
+            "GET",
+            self.PAGE_URL,
+            [
+                NotionResponse(b'{"ok": tr', self.PAGE_URL),
+                NotionResponse(b'{"ok": true}', self.PAGE_URL),
+            ],
+        )
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(count, 2)
+
+    def test_create_is_repeated_only_when_it_never_reached_notion(self) -> None:
+        unsent = (
+            urllib.error.URLError(lookup_error()),
+            urllib.error.URLError(ConnectionRefusedError(111, "refused")),
+        )
+        for error in unsent:
+            with self.subTest(unsent=str(error.reason)):
+                response = NotionResponse(b'{"ok": true}', self.CREATE_URL)
+                result, count = self.request(
+                    "POST", self.CREATE_URL, [error, response]
+                )
+                self.assertEqual(result, {"ok": True})
+                self.assertEqual(count, 2)
+        ambiguous: tuple[tuple[BaseException, str], ...] = (
+            (http.client.RemoteDisconnected("closed"), "remote_disconnected"),
+            (ConnectionResetError(104, "reset"), "connection_error"),
+            (socket.timeout("timed out"), "timeout"),
+            (
+                urllib.error.URLError(ConnectionResetError(104, "reset")),
+                "connection_error",
+            ),
+        )
+        for error, reason in ambiguous:
+            with self.subTest(ambiguous=type(error).__name__):
+                result, count = self.request("POST", self.CREATE_URL, [error])
+                self.assertIsInstance(result, notion_client.NotionRequestError)
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(count, 1)
+
+    def test_persistent_outage_ends_with_a_notion_error(self) -> None:
+        attempts = notion_client.NOTION_MAX_RETRIES + 1
+        result, count = self.request(
+            "GET",
+            self.PAGE_URL,
+            [http.client.RemoteDisconnected("closed") for _ in range(attempts)],
+        )
+        self.assertIsInstance(result, notion_client.NotionRequestError)
+        self.assertEqual(count, attempts)
+        self.assertEqual(classify_exception(result), FailureCategory.NOTION)
 
 
 if __name__ == "__main__":
