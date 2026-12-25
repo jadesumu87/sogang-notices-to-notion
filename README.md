@@ -47,12 +47,12 @@
 
 ## 요구 사항
 
-- Python `3.13.14`
+- Python `3.13.18`
 - macOS 또는 Linux (`fcntl` 기반 실행 잠금)
 - Notion 통합 토큰과 대상 데이터베이스 ID
 - Playwright용 Chromium
 
-로컬과 GitHub Actions 모두 Python `3.13.14`를 기준으로 검증한다.
+로컬과 GitHub Actions 모두 Python `3.13.18`를 기준으로 검증한다.
 
 ## 설치
 

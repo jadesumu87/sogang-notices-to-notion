@@ -18,7 +18,7 @@
 
 ## 로컬 검증
 
-Python `3.13.14`와 잠금 파일로 의존성을 설치한 뒤 다음 명령을 실행한다.
+Python `3.13.18`와 잠금 파일로 의존성을 설치한 뒤 다음 명령을 실행한다.
 
 ```bash
 python -m compileall -q main.py scripts .github/scripts
