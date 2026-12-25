@@ -466,8 +466,8 @@ class FallbackContractTests(unittest.TestCase):
             "<div>작성일 2026-07-27</div></html>"
         )
 
-        self.assertFalse(signals["has_body_container"])
-        self.assertFalse(signals["has_attachment_container"])
+        self.assertFalse(signals.get("has_body_container"))
+        self.assertFalse(signals.get("has_attachment_container"))
         self.assertEqual(
             crawler.classify_body_status([], signals),
             crawler.BODY_STATUS_UNKNOWN,
@@ -502,7 +502,7 @@ class FallbackContractTests(unittest.TestCase):
             "</html>"
         )
 
-        self.assertFalse(signals["has_attachment_link"])
+        self.assertFalse(signals.get("has_attachment_link"))
         self.assertNotIn(
             "attachment_missing",
             crawler.get_detail_html_fallback_reason(
@@ -524,8 +524,8 @@ class FallbackContractTests(unittest.TestCase):
         )
         signals = crawler.build_detail_signals(html)
 
-        self.assertTrue(signals["has_loading_shell"])
-        self.assertFalse(signals["valid_detail"])
+        self.assertTrue(signals.get("has_loading_shell"))
+        self.assertFalse(signals.get("valid_detail"))
         self.assertEqual(
             crawler.classify_attachment_status_from_signals([], signals),
             crawler.ATTACHMENTS_STATUS_UNKNOWN,

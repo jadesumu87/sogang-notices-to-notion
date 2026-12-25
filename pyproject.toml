@@ -19,6 +19,11 @@ pythonVersion = "3.13"
 venvPath = "."
 venv = ".venv"
 extraPaths = ["scripts", ".github/scripts"]
+# 테스트의 `import main`은 루트 진입점이 아니라 scripts/main.py를 가리킨다.
+executionEnvironments = [
+  { root = "tests", extraPaths = ["scripts", ".github/scripts", "."] },
+  { root = "." },
+]
 
 [tool.coverage.run]
 branch = true

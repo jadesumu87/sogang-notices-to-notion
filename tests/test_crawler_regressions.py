@@ -1616,7 +1616,7 @@ class CrawlerRegressionTests(unittest.TestCase):
 
         seconds = crawler.parse_retry_after_seconds(raw_value)
 
-        self.assertIsNotNone(seconds)
+        assert seconds is not None
         self.assertGreaterEqual(seconds, 118.0)
         self.assertLessEqual(seconds, 120.0)
 
@@ -1804,9 +1804,9 @@ class CrawlerRegressionTests(unittest.TestCase):
         )
         playwright_package = types.ModuleType("playwright")
         playwright_api = types.ModuleType("playwright.sync_api")
-        playwright_api.TimeoutError = TimeoutError
-        playwright_api.sync_playwright = lambda: FakePlaywright()
-        playwright_package.sync_api = playwright_api
+        setattr(playwright_api, "TimeoutError", TimeoutError)
+        setattr(playwright_api, "sync_playwright", lambda: FakePlaywright())
+        setattr(playwright_package, "sync_api", playwright_api)
 
         with (
             patch.dict(
@@ -1869,10 +1869,10 @@ class CrawlerRegressionTests(unittest.TestCase):
         )
         playwright_package = types.ModuleType("playwright")
         playwright_api = types.ModuleType("playwright.sync_api")
-        playwright_api.Error = RuntimeError
-        playwright_api.TimeoutError = TimeoutError
-        playwright_api.sync_playwright = lambda: FakePlaywright()
-        playwright_package.sync_api = playwright_api
+        setattr(playwright_api, "Error", RuntimeError)
+        setattr(playwright_api, "TimeoutError", TimeoutError)
+        setattr(playwright_api, "sync_playwright", lambda: FakePlaywright())
+        setattr(playwright_package, "sync_api", playwright_api)
 
         with (
             patch.dict(
@@ -2686,7 +2686,7 @@ class CrawlerRegressionTests(unittest.TestCase):
         detail_calls = []
 
         def fetch_detail(item, _number):
-            value = crawler.extract_detail_id_from_text(item["url"])
+            value = crawler.extract_detail_id_from_text(item["url"]) or ""
             detail_calls.append(value)
             return FallbackDetailResult(
                 ok=True,
@@ -2768,7 +2768,7 @@ class CrawlerRegressionTests(unittest.TestCase):
         detail_calls = []
 
         def fetch_detail(item, _number):
-            value = crawler.extract_detail_id_from_text(item["url"])
+            value = crawler.extract_detail_id_from_text(item["url"]) or ""
             detail_calls.append(value)
             return FallbackDetailResult(
                 ok=True,
@@ -3997,6 +3997,7 @@ class SourceSchedulingRegressionTests(unittest.TestCase):
         def crawl(_adapter, source, **kwargs):
             execution_order.append(source.config_fk)
             budget = crawler.CURRENT_SOURCE_REQUEST_BUDGET.get()
+            assert budget is not None
             budgets[source.config_fk] = (
                 budget.max_actual_requests,
                 budget.max_seconds,
@@ -4079,6 +4080,7 @@ class SourceSchedulingRegressionTests(unittest.TestCase):
 
         def crawl(_adapter, source, **kwargs):
             budget = crawler.CURRENT_SOURCE_REQUEST_BUDGET.get()
+            assert budget is not None
             first = budget.consume_actual()
             second = budget.consume_actual()
             observations[source.config_fk] = (

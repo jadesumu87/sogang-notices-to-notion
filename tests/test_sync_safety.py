@@ -615,7 +615,7 @@ class SyncSafetyTests(unittest.TestCase):
             )
             return append_children(token, parent_id, child_blocks)
 
-        store.append_children = recording_append
+        setattr(store, "append_children", recording_append)
 
         self.assertEqual(
             self.run_body_sync(store, blocks=blocks),
@@ -962,7 +962,9 @@ class SyncSafetyTests(unittest.TestCase):
         manifest = sync.extract_body_generation_manifest(
             notion_read_properties(store.properties)
         )
+        assert manifest is not None
         self.assertEqual(manifest["t"], 1)
+        assert manifest is not None
         self.assertEqual(len(manifest["p"]), 1)
         self.assertEqual(
             [entry["block_id"] for entry in enriched],
@@ -1018,7 +1020,9 @@ class SyncSafetyTests(unittest.TestCase):
                     len(store.children[quotes[0]["id"]]),
                     child_count,
                 )
+                assert manifest is not None
                 self.assertEqual(manifest["t"], 1)
+                assert manifest is not None
                 self.assertEqual(len(manifest["p"]), 1)
 
     def test_child_append_response_loss_converges_without_duplicates(self):
@@ -1341,7 +1345,9 @@ class SyncSafetyTests(unittest.TestCase):
         self.assertEqual(store.root_append_count, 0)
         self.assertEqual(store.deleted_ids, [])
         self.assertEqual(store.root_ids(), [store.old_id])
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
+        assert manifest is not None
         self.assertEqual(manifest["p"][0]["i"], store.old_id)
 
     def test_pending_without_manifest_rejects_partial_quote_before_write(self):
@@ -1592,7 +1598,9 @@ class SyncSafetyTests(unittest.TestCase):
         manifest = sync.extract_body_generation_manifest(
             notion_read_properties(store.properties)
         )
+        assert manifest is not None
         self.assertEqual(manifest["g"], "new-generation")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertIn(store.manual_id, store.root_ids())
 
@@ -1640,6 +1648,7 @@ class SyncSafetyTests(unittest.TestCase):
         manifest = sync.extract_body_generation_manifest(
             notion_read_properties(store.properties)
         )
+        assert manifest is not None
         candidate_id = str(manifest["p"][0]["i"])
         candidate = next(
             block
@@ -1657,7 +1666,9 @@ class SyncSafetyTests(unittest.TestCase):
             )
 
         self.assertEqual(result, "notion-link-normalization")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
+        assert manifest is not None
         self.assertEqual(manifest["p"][0]["h"], actual_hash)
         self.assertNotIn(store.old_id, store.root_ids())
 
@@ -1697,6 +1708,7 @@ class SyncSafetyTests(unittest.TestCase):
             notion_read_properties(store.properties)
         )
         self.assertEqual(result, "notion-idna-hostname")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(store.root_append_count, 1)
         self.assertEqual(
@@ -1869,6 +1881,7 @@ class SyncSafetyTests(unittest.TestCase):
             notion_read_properties(store.properties)
         )
         self.assertEqual(result, "notion-idna-url-blocks")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(store.root_payloads[0]["quote"]["children"], body_blocks)
         self.assertNotIn(store.old_id, store.root_ids())
@@ -1949,6 +1962,7 @@ class SyncSafetyTests(unittest.TestCase):
             notion_read_properties(store.properties)
         )
         self.assertEqual(result, "notion-mailto-normalization")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(store.root_append_count, 1)
         self.assertNotIn(store.old_id, store.root_ids())
@@ -2035,6 +2049,7 @@ class SyncSafetyTests(unittest.TestCase):
             notion_read_properties(store.properties)
         )
         self.assertEqual(result, "notion-root-link-slash")
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(store.root_append_count, 1)
         self.assertNotIn(store.old_id, store.root_ids())
@@ -2166,9 +2181,11 @@ class SyncSafetyTests(unittest.TestCase):
             for block in store.root_blocks
             if block.get("type") == "quote"
         ]
+        assert manifest is not None
         candidate_id = str(manifest["p"][0]["i"])
 
         self.assertEqual(result, generation_id)
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(quote_ids, [candidate_id])
         self.assertEqual(candidate_id, failed_id)
@@ -2268,6 +2285,7 @@ class SyncSafetyTests(unittest.TestCase):
             for block in store.root_blocks
             if block.get("type") == "quote"
         ]
+        assert manifest is not None
         candidate_id = str(manifest["p"][0]["i"])
         candidate = next(
             block
@@ -2275,6 +2293,7 @@ class SyncSafetyTests(unittest.TestCase):
             if block.get("id") == candidate_id
         )
         self.assertEqual(result, generation_id)
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(quote_ids, [candidate_id])
         self.assertEqual(candidate_id, failed_id)
@@ -2397,8 +2416,10 @@ class SyncSafetyTests(unittest.TestCase):
             for block in store.root_blocks
             if block.get("type") == "quote"
         ]
+        assert manifest is not None
         candidate_id = str(manifest["p"][0]["i"])
         self.assertEqual(result, generation_id)
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(quote_ids, [candidate_id])
         self.assertIn(candidate_id, failed_ids)
@@ -2511,8 +2532,10 @@ class SyncSafetyTests(unittest.TestCase):
             for block in store.root_blocks
             if block.get("type") == "quote"
         ]
+        assert manifest is not None
         candidate_id = str(manifest["p"][0]["i"])
         self.assertEqual(result, generation_id)
+        assert manifest is not None
         self.assertEqual(manifest["s"], "committed")
         self.assertEqual(quote_ids, [candidate_id])
         self.assertEqual(len(store.children[candidate_id]), 123)
@@ -2570,7 +2593,9 @@ class SyncSafetyTests(unittest.TestCase):
         legacy = sync.parse_body_generation_manifest(
             "legacy-generation"
         )
+        assert legacy is not None
         self.assertEqual(legacy["v"], 1)
+        assert legacy is not None
         self.assertEqual(legacy["g"], "legacy-generation")
         manifest = {
             "v": 2,
@@ -7574,6 +7599,7 @@ class SyncSafetyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(candidate)
+        assert candidate is not None
         self.assertIn(
             "attachment_identity_changed",
             candidate["reasons"],
@@ -7639,6 +7665,7 @@ class SyncSafetyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(candidate)
+        assert candidate is not None
         self.assertIn(
             "attachment_identity_changed",
             candidate["reasons"],
@@ -7701,6 +7728,7 @@ class SyncSafetyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(candidate)
+        assert candidate is not None
         self.assertIn(
             "attachment_identity_unverified",
             candidate["reasons"],
@@ -7729,6 +7757,7 @@ class SyncSafetyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(candidate)
+        assert candidate is not None
         self.assertIn("body_hash_changed", candidate["reasons"])
 
     def test_malformed_existing_attachment_property_fails_closed(self):
@@ -7833,6 +7862,7 @@ class SyncSafetyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(candidate)
+        assert candidate is not None
         self.assertIn(
             "attachment_identity_changed",
             candidate["reasons"],

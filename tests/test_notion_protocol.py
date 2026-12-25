@@ -414,6 +414,7 @@ class NotionProtocolTests(unittest.TestCase):
             if method == "GET":
                 return SINGLE_SOURCE_DATABASE
             patch_payloads.append(payload)
+            assert payload is not None
             for name in payload["properties"]:
                 database["properties"][name] = {"type": "rich_text", "rich_text": {}}
             return database
@@ -742,6 +743,7 @@ class NotionProtocolTests(unittest.TestCase):
                 "external": {"url": "x" * 2000},
             }
         )
+        assert exact_size_payload is not None
         self.assertEqual(
             len(exact_size_payload),
             notion_client.NOTION_MAX_REQUEST_BYTES,
@@ -774,7 +776,7 @@ class NotionProtocolTests(unittest.TestCase):
         opener = notion_client.build_notion_opener()
         redirect_handlers = [
             current
-            for current in opener.handlers
+            for current in getattr(opener, "handlers")
             if isinstance(current, urllib.request.HTTPRedirectHandler)
         ]
         self.assertEqual(len(redirect_handlers), 1)
