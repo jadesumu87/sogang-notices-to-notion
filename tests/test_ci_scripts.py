@@ -1,3 +1,4 @@
+import http.client
 import io
 import os
 import re
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 import urllib.error
 from collections.abc import Sequence
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -112,32 +113,101 @@ class CiScriptTests(unittest.TestCase):
                 [("example-package", "1.2.3")],
                 clean_release,
             ),
-            [],
+            ([], []),
         )
         self.assertEqual(
-            audit_lock_vulnerabilities.vulnerability_ids(
+            audit_lock_vulnerabilities.vulnerability_fixes(
                 {
                     "vulnerabilities": [
-                        {"id": "PYSEC-2"},
+                        {"id": "PYSEC-2", "fixed_in": []},
                         {
                             "id": "PYSEC-WITHDRAWN",
                             "withdrawn": "2026-07-01T00:00:00Z",
                         },
-                        {"id": "PYSEC-1"},
-                        {"id": "PYSEC-1"},
+                        {"id": "PYSEC-1", "fixed_in": ["1.2.5"]},
+                        {"id": "PYSEC-1", "fixed_in": ["1.2.4"]},
                     ]
                 }
             ),
-            ["PYSEC-1", "PYSEC-2"],
+            {"PYSEC-1": ["1.2.4", "1.2.5"], "PYSEC-2": []},
         )
-        with self.assertRaises(RuntimeError):
-            audit_lock_vulnerabilities.vulnerability_ids(
-                {
-                    "vulnerabilities": [
-                        {"id": "PYSEC-INVALID", "withdrawn": ""},
-                    ]
-                }
-            )
+        for invalid in (
+            {"id": "PYSEC-INVALID", "withdrawn": ""},
+            {"id": "", "fixed_in": []},
+            {"id": "PYSEC-INVALID"},
+            {"id": "PYSEC-INVALID", "fixed_in": "1.2.4"},
+            {"id": "PYSEC-INVALID", "fixed_in": [None]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                audit_lock_vulnerabilities.vulnerability_fixes(
+                    {"vulnerabilities": [invalid]}
+                )
+
+    def test_vulnerability_audit_fails_only_when_a_fix_is_released(self) -> None:
+        vulnerabilities = [
+            {"id": "FIX-RELEASED", "fixed_in": ["1.2.4"]},
+            {"id": "FIX-ANNOUNCED", "fixed_in": ["1.3.0"]},
+            {"id": "NO-FIX", "fixed_in": []},
+        ]
+
+        def fetch(name: str, version: str) -> dict[str, object]:
+            if version == "1.3.0":
+                raise urllib.error.HTTPError(
+                    f"https://pypi.org/pypi/{name}/{version}/json",
+                    404,
+                    "Not Found",
+                    Message(),
+                    None,
+                )
+            return {
+                "info": {"version": version},
+                "vulnerabilities": vulnerabilities if version == "1.2.3" else [],
+            }
+
+        self.assertEqual(
+            audit_lock_vulnerabilities.audit_releases(
+                [("example-package", "1.2.3")],
+                fetch,
+            ),
+            (
+                ["example-package==1.2.3: FIX-RELEASED (고친 버전: 1.2.4)"],
+                [
+                    "example-package==1.2.3: FIX-ANNOUNCED",
+                    "example-package==1.2.3: NO-FIX",
+                ],
+            ),
+        )
+
+    def test_vulnerability_audit_reports_unfixed_findings_as_warnings(
+        self,
+    ) -> None:
+        for findings, expected_code in (
+            (([], ["example==1: NO-FIX"]), 0),
+            ((["example==1: FIXED"], ["example==1: NO-FIX"]), 1),
+        ):
+            output = io.StringIO()
+            errors = io.StringIO()
+            with (
+                self.subTest(expected_code=expected_code),
+                patch.object(
+                    audit_lock_vulnerabilities,
+                    "locked_releases",
+                    return_value=[],
+                ),
+                patch.object(
+                    audit_lock_vulnerabilities,
+                    "audit_releases",
+                    return_value=findings,
+                ),
+                patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}),
+                redirect_stdout(output),
+                redirect_stderr(errors),
+            ):
+                code = audit_lock_vulnerabilities.main(["requirements.lock"])
+            self.assertEqual(code, expected_code)
+            self.assertIn("::warning title=", output.getvalue())
+            self.assertIn("NO-FIX", output.getvalue())
+            self.assertEqual("FIXED" in errors.getvalue(), expected_code == 1)
 
     def test_vulnerability_audit_retries_only_transient_fetch_errors(
         self,
@@ -147,20 +217,28 @@ class CiScriptTests(unittest.TestCase):
         response.read.return_value = (
             b'{"info":{"version":"1.2.3"},"vulnerabilities":[]}'
         )
-        with (
-            patch(
-                "audit_lock_vulnerabilities.urllib.request.urlopen",
-                side_effect=[urllib.error.URLError("temporary"), response],
-            ) as urlopen_mock,
-            patch("audit_lock_vulnerabilities.time.sleep") as sleep_mock,
+        for temporary_error in (
+            urllib.error.URLError("temporary"),
+            ConnectionResetError(104, "reset"),
+            http.client.IncompleteRead(b"partial"),
         ):
-            payload = audit_lock_vulnerabilities.fetch_release(
-                "example-package",
-                "1.2.3",
-            )
-        self.assertEqual(payload["info"]["version"], "1.2.3")
-        self.assertEqual(urlopen_mock.call_count, 2)
-        sleep_mock.assert_called_once_with(1.0)
+            with (
+                self.subTest(error=type(temporary_error).__name__),
+                patch(
+                    "audit_lock_vulnerabilities.urllib.request.urlopen",
+                    side_effect=[temporary_error, response],
+                ) as urlopen_mock,
+                patch("audit_lock_vulnerabilities.time.sleep") as sleep_mock,
+            ):
+                payload = audit_lock_vulnerabilities.fetch_release(
+                    "example-package",
+                    "1.2.3",
+                )
+                self.assertEqual(payload["info"]["version"], "1.2.3")
+                self.assertEqual(urlopen_mock.call_count, 2)
+                sleep_mock.assert_called_once_with(
+                    audit_lock_vulnerabilities.FETCH_RETRY_DELAYS_SECONDS[0]
+                )
 
         permanent_error = urllib.error.HTTPError(
             "https://pypi.org/pypi/example-package/1.2.3/json",
