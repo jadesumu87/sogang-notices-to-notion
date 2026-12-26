@@ -48,8 +48,7 @@ install -m 644 "${source_dir}/sogang-notices.service" "${source_dir}/sogang-noti
 install -m 644 /etc/machine-id "${CONFIG_DIR}/writer-host"
 if [[ ! -e "${NOTION_ENV}" ]]; then
   install -m 600 /dev/null "${NOTION_ENV}"
-  printf 'NOTION_TOKEN=\nNOTION_DB_ID=\nNOTION_DATA_SOURCE_ID=\nSUCCESS_PING_URL=\n' \
-    >"${NOTION_ENV}"
+  printf 'NOTION_TOKEN=\nNOTION_DB_ID=\nNOTION_DATA_SOURCE_ID=\n' >"${NOTION_ENV}"
 fi
 
 systemctl daemon-reload

@@ -222,7 +222,6 @@ python scripts/migrate_existing_pages.py \
 | `FAILURE_ALERT_GRACE_SECONDS` | 선택 | `10800` | 예약 실행의 실패가 이어질 때 실행 실패로 표시하기 전까지 기다리는 시간 |
 | `FAILURE_REPEAT_SECONDS` | 선택 | `86400` | 이어지는 실패를 다시 실행 실패로 표시할 간격. `0`이면 기다리지 않고 매번 표시 |
 | `DESTRUCTIVE_CANDIDATE_TTL_SECONDS` | 선택 | `43200` | 본문·첨부 변경과 목록에서 사라진 공지의 TOP 해제를 다음 실행에서 다시 확인할 때 앞선 확인을 인정하는 시간. 300~86400초 |
-| `SUCCESS_PING_URL` | 선택 | 없음 | 동기화에 성공할 때마다 요청할 HTTPS 주소 |
 | `HTML_PATH` | 선택 | 없음 | 실제 사이트 대신 사용할 로컬 HTML |
 
 불리언 옵션은 `1/0`, `true/false`, `yes/no`, `on/off`를 사용할 수 있다.
@@ -268,7 +267,6 @@ sudo systemctl enable --now sogang-notices.timer
 - 새 코드는 따로 준비해 실행되는지 확인한 뒤에 바꾼다. 내려받기나 설치가 실패하면 앞서 준비한 코드로 동기화를 계속한다.
 - 서버에는 Playwright 브라우저를 설치하지 않으므로 API와 HTTP로만 수집한다.
 - 실행 결과는 `journalctl -u sogang-notices.service`, 다음 실행 시각은 `systemctl list-timers sogang-notices.timer`로 확인한다.
-- 서버가 꺼지면 서버에서는 알릴 수 없으므로, 정해진 시간 안에 요청이 오지 않으면 알려 주는 외부 서비스(healthchecks.io 등)를 쓴다. 그 서비스에서 받은 주소를 `notion.env`의 `SUCCESS_PING_URL`에 넣으면 동기화에 성공할 때마다 요청한다. 실패하거나 일부를 보류한 실행과 드라이런은 요청하지 않는다. 이 주소를 아는 사람은 거짓 신호를 보낼 수 있으므로 공개하지 않는다.
 
 ## 검증
 

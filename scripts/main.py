@@ -66,7 +66,6 @@ from settings import (
     should_run_notion_schema_migration_only,
     should_use_incremental_crawl,
 )
-from success_ping import send_success_ping
 from sync_engine import (
     apply_report,
     build_dry_run_plan,
@@ -866,7 +865,6 @@ def main() -> None:
     deferred_error: Optional[RuntimeError] = None
     deferred_incident: Optional[dict[str, Any]] = None
     deferred_failure_deduplicated = False
-    sync_succeeded = False
 
     with exclusive_run_lock(lock_path):
         state = load_run_state(state_path)
@@ -1254,7 +1252,6 @@ def main() -> None:
                     ),
                 )
                 write_run_state_atomic(state_path, state)
-                sync_succeeded = record.status == "succeeded"
                 if counters is not None:
                     LOGGER.info(
                         "%s: 생성=%s, 속성=%s, 본문=%s, TOP해제=%s, "
@@ -1305,8 +1302,6 @@ def main() -> None:
             return
         LOGGER.error("동기화 안전 차단: %s", deferred_error)
         raise deferred_error
-    if sync_succeeded:
-        send_success_ping()
 
 
 if __name__ == "__main__":
