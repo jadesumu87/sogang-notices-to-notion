@@ -124,7 +124,9 @@ jobs:
         run: python -m compileall -q main.py scripts .github/scripts
 
       - name: Run lint checks
-        run: ruff check .
+        run: |
+          ruff check .
+          shellcheck deploy/*.sh
 
       - name: Run type checks
         run: |

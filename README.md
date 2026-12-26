@@ -12,6 +12,7 @@
 - 출처 서버가 알려진 중간 인증서를 누락해도 고정된 인증서 해시를 확인한 뒤 기본 TLS 신뢰 체인을 보완한다.
 - 출처별 수집 완전성, 공지 식별자, 본문과 첨부파일 상태를 확인한 뒤 Notion에 반영한다.
 - 로컬 실행은 기본적으로 드라이런이며 Notion 데이터를 변경하지 않는다.
+- Notion에 쓰는 실행은 `main` 브랜치의 GitHub Actions와 쓰기를 허용한 서버의 서비스로 제한한다.
 - Notion 본문은 페이지 최상위의 단일 `quote` 블록으로 유지한다.
 - 동기화 대상이 아닌 수동 최상위 블록은 수정하거나 삭제하지 않는다.
 
@@ -23,6 +24,7 @@
 │  └─ workflows/
 │     ├─ ci.yml                   # 코드와 테스트 검증
 │     └─ crawler.yml              # 정기 및 수동 동기화
+├─ deploy/                        # 서버 설치와 30분 간격 실행 설정
 ├─ scripts/
 │  ├─ certificates/              # 출처 TLS 중간 인증서와 검증 정보
 │  ├─ main.py                     # 실행 흐름
@@ -245,6 +247,27 @@ Repository secrets:
 
 서강대학교 출처 서버가 인증서 체인의 중간 인증서를 누락한 경우에는 `scripts/certificates/`의 공개 인증서를 기본 운영체제 신뢰 저장소에 추가해 체인을 완성한다. 인증서의 DER SHA-256이 코드에 고정된 값과 일치할 때만 사용하며, 운영체제의 신뢰 루트와 호스트명 검증은 계속 적용한다. 파일이 없거나 변조됐거나 만료된 체인이면 TLS 검증을 우회하지 않고 출처 수집을 중단한다.
 
+## 서버에서 실행
+
+GitHub Actions 러너는 해외에 있어 서강대학교가 해외 접속을 막으면 공지를 가져올 수 없다. 이때는 국내에 있는 x86_64 리눅스 서버에서 같은 프로그램을 실행한다. `deploy/`의 systemd 타이머가 30분마다 `main`의 최신 코드로 동기화한다.
+
+`curl`, `git`, `tar`와 systemd가 있는 서버에서 다음 순서로 설치한다.
+
+```bash
+git clone https://github.com/jadesumu87/sogang-notices-to-notion.git
+sudo sogang-notices-to-notion/deploy/install.sh
+sudo vi /etc/sogang-notices/notion.env
+sudo systemctl enable --now sogang-notices.timer
+```
+
+`notion.env`에는 `NOTION_TOKEN`과 `NOTION_DB_ID`를 넣고, 데이터 소스가 여러 개면 `NOTION_DATA_SOURCE_ID`도 넣는다. 이 파일은 관리자만 읽을 수 있고, 동기화는 관리자 권한이 없는 `sogang-notices` 사용자로 실행한다.
+
+- 서버와 GitHub Actions가 함께 쓰지 않도록, 타이머를 켜기 전에 `gh workflow disable crawler.yml`로 예약 실행을 끈다. GitHub Actions로 돌아갈 때는 타이머부터 끈다.
+- `install.sh`는 그 서버의 machine-id를 `/etc/sogang-notices/writer-host`에 적는다. 이 값이 실제 서버와 같고 `sogang-notices.service`로 실행했을 때만 Notion에 쓴다. 같은 서버에서 명령으로 직접 실행하면 드라이런만 할 수 있다.
+- 새 코드는 따로 준비해 실행되는지 확인한 뒤에 바꾼다. 내려받기나 설치가 실패하면 앞서 준비한 코드로 동기화를 계속한다.
+- 서버에는 Playwright 브라우저를 설치하지 않으므로 API와 HTTP로만 수집한다.
+- 실행 결과는 `journalctl -u sogang-notices.service`, 다음 실행 시각은 `systemctl list-timers sogang-notices.timer`로 확인한다.
+
 ## 검증
 
 주요 로컬 검증 명령은 다음과 같다.
@@ -252,6 +275,7 @@ Repository secrets:
 ```bash
 python -m compileall -q main.py scripts .github/scripts
 ruff check .
+shellcheck deploy/*.sh
 python -m mypy --strict main.py
 MYPYPATH=scripts python -m mypy --strict scripts .github/scripts
 REQUIRE_BROWSER_TESTS=1 python -m coverage run -m unittest discover -s tests -p "test_*.py" -v

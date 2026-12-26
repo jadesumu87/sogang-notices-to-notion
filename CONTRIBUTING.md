@@ -23,6 +23,7 @@ Python `3.13.18`와 잠금 파일로 의존성을 설치한 뒤 다음 명령을
 ```bash
 python -m compileall -q main.py scripts .github/scripts
 ruff check .
+shellcheck deploy/*.sh
 python -m mypy --strict main.py
 MYPYPATH=scripts python -m mypy --strict scripts .github/scripts
 REQUIRE_BROWSER_TESTS=1 python -m coverage run -m unittest discover -s tests -p "test_*.py" -v
