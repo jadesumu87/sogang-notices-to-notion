@@ -64,6 +64,21 @@ class DeployFileTests(unittest.TestCase):
         ):
             self.assertTrue(environment[name].startswith(f"{state_directory}/"))
 
+    def test_new_server_settings_list_every_value_to_fill_in(self):
+        installer = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+        template = installer.split("printf '", 1)[1].split("'", 1)[0]
+
+        self.assertEqual(
+            template.split("\\n"),
+            [
+                "NOTION_TOKEN=",
+                "NOTION_DB_ID=",
+                "NOTION_DATA_SOURCE_ID=",
+                "SUCCESS_PING_URL=",
+                "",
+            ],
+        )
+
     def test_service_time_limit_covers_code_update_and_sync(self):
         service = read_unit("sogang-notices.service")
         environment = dict(
