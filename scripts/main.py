@@ -834,8 +834,7 @@ def validate_destination_write_authorization(
         return
     if not is_writer_context_confirmed():
         raise LocalConfigurationError(
-            "허용된 GitHub Actions 쓰기 실행 문맥이 아니어서 "
-            "Notion 변경을 차단합니다",
+            "쓰기를 허용한 실행 환경이 아니어서 Notion 변경을 차단합니다",
             "destination_contract",
         )
     if (

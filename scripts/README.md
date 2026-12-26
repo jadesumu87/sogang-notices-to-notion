@@ -8,7 +8,7 @@
 
 `main.py`가 `.env`를 읽고 로깅, 실행 제한 시간, 중복 실행 방지와 `.runtime/` 상태 파일을 준비한다. 로컬 실행은 기본적으로 `SYNC_DRY_RUN=1`을 사용한다.
 
-`settings.py`는 Notion API 버전, 데이터 소스, 게시판, 동기화 옵션과 속성 이름을 해석한다. `run_control.py`와 `run_lock.py`는 제한 시간, 종료 신호와 중복 실행을 처리한다.
+`settings.py`는 Notion API 버전, 데이터 소스, 게시판, 동기화 옵션과 속성 이름을 해석한다. Notion에 쓸 수 있는 실행인지도 여기서 확인하며, `main` 브랜치의 `crawler.yml` 실행과 쓰기를 허용한 서버의 서비스 실행만 통과한다. `run_control.py`와 `run_lock.py`는 제한 시간, 종료 신호와 중복 실행을 처리한다.
 
 ### 2. 공지 수집과 검증
 

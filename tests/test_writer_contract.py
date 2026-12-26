@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import main as crawler_main
+import settings
 from settings import is_writer_context_confirmed, should_run_dry_run
 
 
@@ -347,6 +348,103 @@ class WriteAuthorizationTests(unittest.TestCase):
                 state["runs"][-1]["status"],
                 "schema_migration_succeeded",
             )
+
+
+class WriterHostTests(unittest.TestCase):
+    host_id = "0123456789abcdef0123456789abcdef"
+    service_environment = {"INVOCATION_ID": "f" * 32}
+
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
+        self.grant_path = self.write_file("writer-host", self.host_id + "\n")
+        self.machine_id_path = self.write_file("machine-id", self.host_id + "\n")
+        patcher = patch.multiple(
+            settings,
+            WRITER_HOST_GRANT_PATH=self.grant_path,
+            MACHINE_ID_PATH=self.machine_id_path,
+            WRITER_HOST_OWNER_UID=os.getuid(),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_file(self, name, text, mode=0o644):
+        path = self.root / name
+        path.write_text(text, encoding="ascii")
+        path.chmod(mode)
+        return path
+
+    def is_confirmed(self, environment=None):
+        with patch.dict(
+            os.environ,
+            self.service_environment if environment is None else environment,
+            clear=True,
+        ):
+            return is_writer_context_confirmed()
+
+    def test_service_on_allowed_host_can_write(self):
+        self.assertTrue(self.is_confirmed())
+
+    def test_command_outside_service_cannot_write(self):
+        for environment in ({}, {"INVOCATION_ID": ""}, {"INVOCATION_ID": "1"}):
+            with self.subTest(environment=environment):
+                self.assertFalse(self.is_confirmed(environment))
+
+    def test_host_grant_does_not_widen_github_actions(self):
+        self.assertFalse(
+            self.is_confirmed(
+                {
+                    **self.service_environment,
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                }
+            )
+        )
+
+    def test_grant_copied_to_another_host_cannot_write(self):
+        self.write_file("machine-id", "f" * 32 + "\n")
+        self.assertFalse(self.is_confirmed())
+
+    def test_missing_grant_or_machine_id_cannot_write(self):
+        for path in (self.grant_path, self.machine_id_path):
+            with self.subTest(path=path.name):
+                saved = path.read_text(encoding="ascii")
+                path.unlink()
+                self.assertFalse(self.is_confirmed())
+                self.write_file(path.name, saved)
+
+    def test_invalid_host_id_cannot_write(self):
+        for value in ("", "uninitialized", self.host_id.upper(), self.host_id + "0"):
+            with self.subTest(value=value):
+                self.write_file("writer-host", value + "\n")
+                self.write_file("machine-id", value + "\n")
+                self.assertFalse(self.is_confirmed())
+
+    def test_grant_changeable_by_others_cannot_write(self):
+        for mode in (0o664, 0o646):
+            with self.subTest(mode=oct(mode)):
+                self.grant_path.chmod(mode)
+                self.assertFalse(self.is_confirmed())
+
+    def test_grant_owned_by_another_user_cannot_write(self):
+        with patch.object(settings, "WRITER_HOST_OWNER_UID", os.getuid() + 1):
+            self.assertFalse(self.is_confirmed())
+
+    def test_symlinked_grant_cannot_write(self):
+        target = self.write_file("copied-grant", self.host_id + "\n")
+        self.grant_path.unlink()
+        self.grant_path.symlink_to(target)
+        self.assertFalse(self.is_confirmed())
+
+    def test_schema_migration_stays_on_manual_github_actions_run(self):
+        with patch.dict(os.environ, self.service_environment, clear=True):
+            crawler_main.validate_destination_write_authorization(False, False)
+            with self.assertRaisesRegex(
+                crawler_main.LocalConfigurationError,
+                "수동 GitHub Actions",
+            ):
+                crawler_main.validate_destination_write_authorization(False, True)
 
 
 if __name__ == "__main__":

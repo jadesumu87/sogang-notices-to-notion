@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Optional
@@ -127,6 +128,9 @@ FALLBACK_TYPE = "공통"
 DEFAULT_CONFIG_CLASSIFICATIONS = {"141": "장학공지", "2": "학사공지"}
 DEFAULT_CONFIG_LIST_URLS = {"141": BASE_URL, "2": ACADEMIC_BASE_URL}
 DEFAULT_BBS_CONFIG_FKS = ["141", "2"]
+WRITER_HOST_GRANT_PATH = Path("/etc/sogang-notices/writer-host")
+MACHINE_ID_PATH = Path("/etc/machine-id")
+WRITER_HOST_OWNER_UID = 0
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -185,7 +189,7 @@ def should_run_notion_schema_migration_only() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-def is_writer_context_confirmed() -> bool:
+def is_actions_writer_context() -> bool:
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
     workflow_ref = os.environ.get("GITHUB_WORKFLOW_REF", "").strip()
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -214,6 +218,52 @@ def is_writer_context_confirmed() -> bool:
         )
         is not None
     )
+
+
+def read_writer_host_id(path: Path) -> Optional[str]:
+    """관리자만 바꿀 수 있는 일반 파일에 적힌 서버 ID를 읽는다."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            metadata = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != WRITER_HOST_OWNER_UID
+                or metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                return None
+            value = handle.read(64).strip()
+    except OSError:
+        return None
+    if re.fullmatch(rb"[0-9a-f]{32}", value) is None:
+        return None
+    return value.decode("ascii")
+
+
+def is_writer_host_confirmed() -> bool:
+    """쓰기를 허용한 서버에서 systemd 서비스로 실행됐는지 확인한다.
+
+    허용 파일에는 그 서버의 machine-id를 적는다. 설정을 다른 컴퓨터로 복사해도 ID가
+    달라 쓰지 못하고, 서비스로만 실행해 동기화가 겹치지 않게 한다.
+    """
+    if os.environ.get("GITHUB_ACTIONS", "").strip():
+        return False
+    invocation_id = os.environ.get("INVOCATION_ID", "").strip()
+    if re.fullmatch(r"[0-9a-f]{32}", invocation_id) is None:
+        return False
+    allowed_host_id = read_writer_host_id(WRITER_HOST_GRANT_PATH)
+    return (
+        allowed_host_id is not None
+        and allowed_host_id == read_writer_host_id(MACHINE_ID_PATH)
+    )
+
+
+def is_writer_context_confirmed() -> bool:
+    return is_actions_writer_context() or is_writer_host_confirmed()
 
 
 def get_attachment_allowed_domains() -> tuple[str, ...]:
